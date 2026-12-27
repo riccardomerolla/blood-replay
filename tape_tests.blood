@@ -1,27 +1,43 @@
 namespace replay
 
+/// The problem between a recorded and a new call to `demo.S.go`.
+priv fn problem(names: Vec<str>, was: str, was_secret: Vec<u64>, now: str, now_secret: Vec<u64>, show: bool) -> str {
+    let call = Call { service: "demo.S", op: "go", args: was.clone(), secret: was_secret.clone(), ok: true, error: "", out: "null" }
+    let sent = Sent { service: "demo.S", op: "go", names: names.clone(), args: now.clone(), secret: now_secret.clone() }
+    args_problem(call, sent, show)
+}
+
 test "args_problem: equal arguments are no problem, however the JSON is spaced" {
-    assert args_problem(["a", "b"], r#"["x",{"n":1}]"#, r#"["x",{"n":1}]"#, false) == ""
-    assert args_problem(["a", "b"], r#"[ "x", { "n": 1 } ]"#, r#"["x",{"n":1}]"#, false) == ""
-    assert args_problem([], "[]", "[]", false) == ""
+    assert problem(["a", "b"], r#"["x",{"n":1}]"#, [], r#"["x",{"n":1}]"#, [], false) == ""
+    assert problem(["a", "b"], r#"[ "x", { "n": 1 } ]"#, [], r#"["x",{"n":1}]"#, [], false) == ""
+    assert problem([], "[]", [], "[]", [], false) == ""
 }
 
 test "args_problem: names each argument that differs, without values" {
     let names: Vec<str> = ["a", "b", "c"]
-    assert args_problem(names, r#"["x,]",2,3]"#, r#"["x,]",5,3]"#, false) == "argument \"b\" differs"
-    assert args_problem(names, "[1,2,3]", "[4,2,6]", false) == "argument \"a\" differs; argument \"c\" differs"
+    assert problem(names, r#"["x,]",2,3]"#, [], r#"["x,]",5,3]"#, [], false) == "argument \"b\" differs"
+    assert problem(names, "[1,2,3]", [], "[4,2,6]", [], false) == "argument \"a\" differs; argument \"c\" differs"
 }
 
 test "args_problem: shows values when asked" {
-    assert args_problem(["code"], r#"["pad"]"#, r#"["bag"]"#, true) == "argument \"code\" was \"pad\", now \"bag\""
+    assert problem(["code"], r#"["pad"]"#, [], r#"["bag"]"#, [], true) == "argument \"code\" was \"pad\", now \"bag\""
 }
 
 test "args_problem: never shows a secret, even from a recording made before it was marked" {
-    assert args_problem(["key"], r#"["hunter2"]"#, r#"["<secret>"]"#, true) == "argument \"key\" is secret on one side only, record again"
-    assert args_problem(["key"], r#"["<secret>"]"#, r#"["hunter2"]"#, true) == "argument \"key\" is secret on one side only, record again"
+    let now = "argument \"key\" is secret now, but was not when it was recorded: record again"
+    let before = "argument \"key\" was secret when it was recorded, but is not now: record again"
+    assert problem(["key"], r#"["hunter2"]"#, [], r#"["<secret>"]"#, [0], true) == now
+    assert problem(["key"], r#"["<secret>"]"#, [0], r#"["hunter2"]"#, [], true) == before
+}
+
+test "args_problem: an ordinary argument may hold the placeholder text" {
+    let text = r#"["<secret>"]"#
+    assert problem(["text"], text, [], text, [], false) == ""
+    assert problem(["text"], text, [], r#"["hello"]"#, [], false) == "argument \"text\" differs"
+    assert problem(["text"], text, [], text, [0], false).contains("is secret now")
 }
 
 test "args_problem: reports a changed number of arguments and a damaged recording" {
-    assert args_problem(["a", "b"], "[1]", "[1,2]", true) == "it was recorded with 1 argument(s), now it has 2"
-    assert args_problem(["a"], "oops", "[1]", true) == "the recorded arguments are not a JSON list"
+    assert problem(["a", "b"], "[1]", [], "[1,2]", [], true) == "it was recorded with 1 argument(s), now it has 2"
+    assert problem(["a"], "oops", [], "[1]", [], true) == "the recorded arguments are not a JSON list"
 }

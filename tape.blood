@@ -1,11 +1,25 @@
 /// Records calls to a service and replays them in order.
 namespace replay
 
-/// The JSON recorded in place of a secret argument.
+/// The JSON recorded in place of a secret argument. It is only for people reading the recording:
+/// `Call.secret` says which arguments are secret.
 pub const SECRET: str = "\"<secret>\""
 
+/// One recorded call. `service` is the service's full name, `args` a JSON list, and `secret` the
+/// positions in it, from 0, that hold a placeholder. `out` is the JSON of the result or the error.
 @derive(Eq, Show, std.Json)
-pub struct Call { pub op: str, pub args: str, pub ok: bool, pub error: str, pub out: str }
+pub struct Call {
+    pub service: str,
+    pub op: str,
+    pub args: str,
+    pub secret: Vec<u64>,
+    pub ok: bool,
+    pub error: str,
+    pub out: str,
+}
+
+/// A call being made now, before its outcome is known. `names` are its parameters' names.
+pub struct Sent { pub service: str, pub op: str, pub names: Vec<str>, pub args: str, pub secret: Vec<u64> }
 
 /// `expected` is how many calls the tape started with; `failed` is set when the block under test
 /// ends with an error of its own; `show` lets messages print argument values.
@@ -13,13 +27,16 @@ pub struct TapeState { pub calls: Vec<Call>, pub at: u64, pub expected: u64, pub
 
 pub service Tape {
     fn append(move call: Call)
-    fn next(op: str, args: str, names: Vec<str>) -> Call
+    fn next(sent: Sent) -> Call
     fn calls() -> Vec<Call>
+    /// How many recorded calls are still to come.
     fn left() -> u64
+    /// Makes a mismatch print argument values too. For debugging: test logs are often public.
+    fn show_values()
 }
 
-priv fn tape_open(seed: Vec<Call>, show: bool) -> std.sync.Shared<std.sync.Mutex<TapeState>> {
-    std.sync.Shared.new_mutex<TapeState>(TapeState { calls: seed.clone(), at: 0, expected: seed.len(), failed: false, show })
+priv fn tape_open(seed: Vec<Call>) -> std.sync.Shared<std.sync.Mutex<TapeState>> {
+    std.sync.Shared.new_mutex<TapeState>(TapeState { calls: seed.clone(), at: 0, expected: seed.len(), failed: false, show: false })
 }
 
 /// Ends the test at once, so code under test cannot catch a mismatch and carry on.
@@ -29,22 +46,28 @@ priv fn stop(message: str) {
 
 /// How the arguments of a call differ from the recorded ones, or `""` if they don't. Values are
 /// left out unless `show` is set, and a secret is never shown.
-priv fn args_problem(names: Vec<str>, recorded: str, sent: str, show: bool) -> str {
-    if recorded == sent { return "" }
-    let old = std.json.decode<Vec<std.json.Value>>(recorded) catch {
+priv fn args_problem(call: Call, sent: Sent, show: bool) -> str {
+    if call.args == sent.args && call.secret == sent.secret { return "" }
+    let old = std.json.decode<Vec<std.json.Value>>(call.args) catch {
         std.json.Bad { .. } => return "the recorded arguments are not a JSON list"
     }
-    let new = must<Vec<std.json.Value>>("a call", sent)
+    let new = must<Vec<std.json.Value>>("a call", sent.args)
     if old.len() != new.len() { return "it was recorded with ${old.len()} argument(s), now it has ${new.len()}" }
     let problems: Vec<str> = []
     for i in 0..new.len() {
+        let name = sent.names[i]
+        let was_secret = call.secret.contains(i)
+        let now_secret = sent.secret.contains(i)
+        if was_secret && now_secret { continue }
+        if was_secret || now_secret {
+            let when = if now_secret { "is secret now, but was not when it was recorded" } else { "was secret when it was recorded, but is not now" }
+            problems.push("argument \"$name\" $when: record again")
+            continue
+        }
         let was = std.json.encode(old[i])
         let now = std.json.encode(new[i])
         if was == now { continue }
-        let name = names.get_cloned(i) ?? "${i + 1}"
-        problems.push(if was == SECRET || now == SECRET {
-            "argument \"$name\" is secret on one side only, record again"
-        } else if show {
+        problems.push(if show {
             "argument \"$name\" was $was, now $now"
         } else {
             "argument \"$name\" differs"
@@ -53,24 +76,26 @@ priv fn args_problem(names: Vec<str>, recorded: str, sent: str, show: bool) -> s
     std.text.join(problems, "; ")
 }
 
-priv fn tape_next(state: std.sync.Shared<std.sync.Mutex<TapeState>>, op: str, args: str, names: Vec<str>) -> Call {
+priv fn tape_next(state: std.sync.Shared<std.sync.Mutex<TapeState>>, sent: Sent) -> Call {
     let at: u64 = std.sync.Shared.with_mutex<TapeState, u64>(state) { mut st => 
         st.at += 1
         st.at
     }
     let found: Option<Call> = std.sync.Shared.with_mutex<TapeState, Option<Call>>(state) { mut st => st.calls.get_cloned(at - 1) }
+    let now = "${sent.service}.${sent.op}"
     match move found {
         .Some(call) => {
-            let mismatch = "replay: call $at to $op does not match the recorded call to ${call.op}"
-            if call.op != op { stop(mismatch) }
+            if call.service != sent.service || call.op != sent.op {
+                stop("replay: call $at is to $now, but the recording has ${call.service}.${call.op}")
+            }
             let show = std.sync.Shared.with_mutex<TapeState, bool>(state) { mut st => st.show }
-            let problem = args_problem(names, call.args, args, show)
-            if !problem.is_empty() { stop("$mismatch: $problem") }
+            let problem = args_problem(call, sent, show)
+            if !problem.is_empty() { stop("replay: call $at to $now does not match the recording: $problem") }
             call
         }
         .None => {
-            stop("replay: call $at to $op is extra, the recording has ended")
-            Call { op: "", args: "", ok: false, error: "", out: "" }
+            stop("replay: call $at to $now is extra, the recording has ended")
+            Call { service: "", op: "", args: "", secret: [], ok: false, error: "", out: "" }
         }
     }
 }
@@ -85,7 +110,8 @@ priv fn tape_finish(state: std.sync.Shared<std.sync.Mutex<TapeState>>) {
         if st.failed || st.at >= st.expected { "" } else {
             let left = st.expected - st.at
             let what = if left == 1 { "1 recorded call was" } else { "$left recorded calls were" }
-            "replay: $what never made, starting with call ${st.at + 1} to ${st.calls[st.at].op}"
+            let next = st.calls[st.at]
+            "replay: $what never made, starting with call ${st.at + 1} to ${next.service}.${next.op}"
         }
     }
     if !problem.is_empty() { stop(problem) }
@@ -94,33 +120,18 @@ priv fn tape_finish(state: std.sync.Shared<std.sync.Mutex<TapeState>>) {
 /// An in-memory tape that starts with the calls in `seed`. When its `provide` block ends, every
 /// call in `seed` must have been made. Calls saved while recording are not checked.
 pub layer Tape.Memory(seed: Vec<Call>): Tape {
-    let state: std.sync.Shared<std.sync.Mutex<TapeState>> = tape_open(seed, false)
+    let state: std.sync.Shared<std.sync.Mutex<TapeState>> = tape_open(seed)
     defer tape_finish(state)
     errdefer tape_failed(state)
     fn append(move call: Call) {
         std.sync.Shared.with_mutex<TapeState, ()>(state) { mut st => st.calls.push(call.clone()) }
     }
-    fn next(op: str, args: str, names: Vec<str>) -> Call { tape_next(state, op, args, names) }
+    fn next(sent: Sent) -> Call { tape_next(state, sent) }
     fn calls() -> Vec<Call> { std.sync.Shared.with_mutex<TapeState, Vec<Call>>(state) { mut st => st.calls.clone() } }
     fn left() -> u64 {
         std.sync.Shared.with_mutex<TapeState, u64>(state) { mut st => if st.at > st.expected { 0 } else { st.expected - st.at } }
     }
-}
-
-/// `Tape.Memory`, but a mismatch also prints the recorded and new argument values. For debugging:
-/// test logs are often public.
-pub layer Tape.ShowValues(seed: Vec<Call>): Tape {
-    let state: std.sync.Shared<std.sync.Mutex<TapeState>> = tape_open(seed, true)
-    defer tape_finish(state)
-    errdefer tape_failed(state)
-    fn append(move call: Call) {
-        std.sync.Shared.with_mutex<TapeState, ()>(state) { mut st => st.calls.push(call.clone()) }
-    }
-    fn next(op: str, args: str, names: Vec<str>) -> Call { tape_next(state, op, args, names) }
-    fn calls() -> Vec<Call> { std.sync.Shared.with_mutex<TapeState, Vec<Call>>(state) { mut st => st.calls.clone() } }
-    fn left() -> u64 {
-        std.sync.Shared.with_mutex<TapeState, u64>(state) { mut st => if st.at > st.expected { 0 } else { st.expected - st.at } }
-    }
+    fn show_values() { std.sync.Shared.with_mutex<TapeState, ()>(state) { mut st => st.show = true } }
 }
 
 /// Decodes a recorded value. A damaged recording ends the test.
@@ -133,14 +144,24 @@ pub fn must<T: std.Json>(op: str, text: str) -> T {
     }
 }
 
-/// Joins the JSON of each argument into one JSON array.
-pub fn args_text(parts: Vec<str>) -> str { "[${std.text.join(parts, ",")}]" }
-
-pub fn save(op: str, args: str, ok: bool, error: str, move out: str) needs { Tape } {
-    Tape.append(Call { op: op.clone(), args: args.clone(), ok, error: error.clone(), out: move out })
+/// Describes a call from the JSON of each argument.
+pub fn describe(service: str, op: str, names: Vec<str>, args: Vec<str>, secret: Vec<u64>) -> Sent {
+    Sent { service: service.clone(), op: op.clone(), names: names.clone(), args: "[${std.text.join(args, ",")}]", secret: secret.clone() }
 }
 
-pub fn recall(op: str, args: str, names: Vec<str>) -> Call needs { Tape } { Tape.next(op, args, names) }
+pub fn save(sent: Sent, ok: bool, error: str, move out: str) needs { Tape } {
+    Tape.append(Call {
+        service: sent.service.clone(),
+        op: sent.op.clone(),
+        args: sent.args.clone(),
+        secret: sent.secret.clone(),
+        ok,
+        error: error.clone(),
+        out: move out,
+    })
+}
+
+pub fn recall(sent: Sent) -> Call needs { Tape } { Tape.next(sent) }
 
 /// Ends the test when a recorded failure is not one the operation can have now.
 pub fn check_error(op: str, recorded: str, known: str) {

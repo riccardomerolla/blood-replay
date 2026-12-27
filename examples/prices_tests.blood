@@ -15,8 +15,8 @@ test "prices: records then replays" {
 
 test "prices: a failure in the test body is not hidden by missing calls" {
     let calls: Vec<replay.Call> = [
-        replay.Call { op: "price", args: "[\"pad\"]", ok: false, error: "examples.Missing", out: "{}" },
-        replay.Call { op: "price", args: "[\"pen\"]", ok: true, error: "", out: "12" },
+        replay.Call { service: "examples.Prices", op: "price", args: "[\"pad\"]", secret: [], ok: false, error: "examples.Missing", out: "{}" },
+        replay.Call { service: "examples.Prices", op: "price", args: "[\"pen\"]", secret: [], ok: true, error: "", out: "12" },
     ]
     let got = try {
         provide { replay.Tape.Memory(calls), Prices.Replay } { Prices.price("pad")? }

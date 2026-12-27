@@ -3,12 +3,21 @@
 Record the calls a [Blood](https://github.com/anomalyco/blood) service receives, then replay them
 in tests without the real service.
 
-Early and experimental. Tested with Blood 0.0.25 on Linux and macOS.
+Early and experimental. The recording format can change before 1.0: see the
+[changelog](CHANGELOG.md).
+
+| replay | Blood |
+|---|---|
+| 0.2.0 | 0.0.25 |
+| 0.1.0 | 0.0.25 |
+
+CI runs that Blood version on Linux and macOS. Blood itself is pre-alpha, so other versions may not
+work.
 
 ## Install
 
 ```sh
-blood pkg add github:riccardomerolla/blood-replay@v0.1.0 --name replay
+blood pkg add github:riccardomerolla/blood-replay@v0.2.0 --name replay
 ```
 
 ## Use
@@ -51,8 +60,8 @@ test "replays a recording" {
 ```
 
 Typed failures are recorded and replayed too, including operations that can fail with several error
-types: see `examples/orders.blood`. If you rename an error type, record again: replay ends the test
-when a recorded error is not one the operation can fail with.
+types: see `examples/orders.blood`. If you rename an error type or a service, record
+again: recordings store their full names.
 
 `replay.Call` derives `std.Json`, so you can save a
 recording to a file: see `examples/agent_tests.blood`, which records a model and a tool service on
@@ -72,15 +81,16 @@ worth copying:
 
 ## When calls differ
 
-Calls must arrive in the recorded order with the same arguments. If not, the test ends at once,
+Calls must arrive in the recorded order, to the same service and operation, with the same
+arguments. If not, the test ends at once,
 even when the code under test handles the service's errors:
 
 ```text
-replay: call 2 to price does not match the recorded call to price: argument "code" differs
+replay: call 2 to demo.Prices.price does not match the recording: argument "code" differs
 ```
 
-Values are left out, because test logs are often public. To see them while debugging, use
-`replay.Tape.ShowValues(calls)` in place of `replay.Tape.Memory(calls)`:
+Values are left out, because test logs are often public. To see them while debugging, call
+`replay.Tape.show_values()` at the start of the block:
 
 ```text
 ... argument "code" was "pad", now "bag"
@@ -91,7 +101,7 @@ Arguments marked as [secret](#secrets) are never shown.
 An extra call ends the test too. So does a missing one, when the tape's `provide` block ends:
 
 ```text
-replay: 1 recorded call was never made, starting with call 2 to price
+replay: 1 recorded call was never made, starting with call 2 to demo.Prices.price
 ```
 
 If the block fails with an error of its own, you see that error instead. `replay.Tape.left()` tells

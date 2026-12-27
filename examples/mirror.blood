@@ -1,0 +1,11 @@
+/// Two services with the same operation, for recording on one tape.
+namespace examples
+
+@derive(replay.Replay)
+pub service Primary { fn get(id: u32) -> str }
+
+@derive(replay.Replay)
+pub service Backup { fn get(id: u32) -> str }
+
+pub layer Primary.Sample: Primary { fn get(id: u32) -> str { "primary $id" } }
+pub layer Backup.Sample: Backup { fn get(id: u32) -> str { "backup $id" } }

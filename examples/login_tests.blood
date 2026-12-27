@@ -13,6 +13,7 @@ priv fn record_login() -> Vec<replay.Call> {
 test "login: a secret argument is not recorded" {
     let calls = record_login()
     assert calls[0].args == r#"["ana","<secret>"]"#
+    assert calls[0].secret == [1]
     let text = std.json.encode(calls)
     assert text.contains("welcome ana")
     assert !text.contains("hunter2")

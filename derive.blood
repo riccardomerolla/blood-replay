@@ -11,7 +11,7 @@ pub struct ReplayAttrs { pub secret: bool = false }
     derive_replay,
     attrs: ReplayAttrs,
     outputs: ["layer {T}.Record", "layer {T}.Replay"],
-    uses: [Tape, Call, args_text, save, recall, must, stop, check_error, std.Json, std.json.encode, std.Vec],
+    uses: [Tape, Call, Sent, describe, save, recall, must, stop, check_error, std.Json, std.json.encode, std.Vec],
 )
 pub trait Replay {}
 
@@ -91,37 +91,46 @@ priv fn check_op(s: std.meta.Schema, op: std.meta.OpSig) fails { std.meta.Refuse
 
 priv fn is_unit(s: std.meta.Schema, t: std.meta.Ty) -> bool { std.meta.ty_node(s, t) is .Unit }
 
-/// The arguments as one JSON array, with a placeholder for each secret.
-priv fn args_expr(mut b: std.meta.Builder, sig: std.meta.FnSig) -> std.meta.Expr fails { std.meta.Refused } {
+/// The call as a `Sent`, with a placeholder for each secret.
+priv fn sent_expr(mut b: std.meta.Builder, s: std.meta.Schema, sig: std.meta.FnSig) -> std.meta.Expr fails { std.meta.Refused } {
     let parts: Vec<std.meta.Expr> = []
+    let secrets: Vec<std.meta.Expr> = []
     for i in 0..sig.params.len() {
         if std.meta.attr_bool(sig.params[i].attrs, "secret")? {
             parts.push(std.meta.str_lit(mut b, SECRET))
+            secrets.push(std.meta.uint_lit(mut b, i))
             continue
         }
         let p = std.meta.param(mut b, i.to_u32())
         parts.push(quote { std.json.encode($p) })
     }
-    quote { args_text([..$parts]) }
+    let names: Vec<std.meta.Expr> = [std.meta.str_lit(mut b, p.name) for p in sig.params]
+    let service = std.meta.str_lit(mut b, std.meta.def_info(s, s.target).path)
+    let op = std.meta.str_lit(mut b, sig.name)
+    quote { describe($service, $op, [..$names], [..$parts], [..$secrets]) }
+}
+
+/// The operation's full name, for messages.
+priv fn label(mut b: std.meta.Builder, s: std.meta.Schema, sig: std.meta.FnSig) -> std.meta.Expr {
+    std.meta.str_lit(mut b, "${std.meta.def_info(s, s.target).path}.${sig.name}")
 }
 
 priv fn record_op(mut b: std.meta.Builder, s: std.meta.Schema, sig: std.meta.FnSig) -> std.meta.Expr fails { std.meta.Refused } {
-    let args = args_expr(mut b, sig)?
+    let described = sent_expr(mut b, s, sig)?
     let pass: Vec<std.meta.CallArg> = []
     for i in 0..sig.params.len() {
         let value = std.meta.param(mut b, i.to_u32())
         pass.push(.{ convention: sig.params[i].convention, value })
     }
-    let name = std.meta.str_lit(mut b, sig.name)
     let call = quote { $(s.target).$(sig.name)(..$pass) }
     let ran = if sig.fails.len() > 0 { quote { $call? } } else { call }
     let sent = std.meta.local(mut b, "sent")
     let kept = if is_unit(s, sig.return_type) {
-        quote { $ran; save($name, $sent, true, "", "null") }
+        quote { $ran; save($sent, true, "", "null") }
     } else {
         quote {
             let value: $(sig.return_type) = $ran;
-            save($name, $sent, true, "", std.json.encode(value));
+            save($sent, true, "", std.json.encode(value));
             value
         }
     }
@@ -129,8 +138,8 @@ priv fn record_op(mut b: std.meta.Builder, s: std.meta.Schema, sig: std.meta.FnS
         let arms = catch_arms(mut b, s, sig)?
         std.meta.push_expr(mut b, .Try { body: kept, arms, pass_on: false })
     }
-    let text_ty = std.meta.push_ty(mut b, .Str)
-    std.meta.let_expr(mut b, "sent", text_ty, args, body)
+    let sent_ty = std.meta.named_ty(mut b, std.meta.declared_use(s, "replay.Sent")?)
+    std.meta.let_expr(mut b, "sent", sent_ty, described, body)
 }
 
 /// One arm for each way the call can fail: save the failure, then fail with it again.
@@ -204,22 +213,20 @@ priv fn failure_arm(
     pat: std.meta.Pat,
     value: std.meta.Expr,
 ) -> std.meta.MatchArm {
-    let name = std.meta.str_lit(mut b, sig.name)
     let path = std.meta.str_lit(mut b, std.meta.def_info(s, error).path)
     let sent = std.meta.local(mut b, "sent")
     let ty = std.meta.named_ty(mut b, error)
     let body = quote {
         let problem: $ty = $value;
-        save($name, $sent, false, $path, std.json.encode(problem));
+        save($sent, false, $path, std.json.encode(problem));
         fail problem
     }
     std.meta.arm(mut b, pat, body)
 }
 
 priv fn replay_op(mut b: std.meta.Builder, s: std.meta.Schema, call_ty: std.meta.Ty, sig: std.meta.FnSig) -> std.meta.Expr fails { std.meta.Refused } {
-    let args = args_expr(mut b, sig)?
-    let name = std.meta.str_lit(mut b, sig.name)
-    let names: Vec<std.meta.Expr> = [std.meta.str_lit(mut b, p.name) for p in sig.params]
+    let sent = sent_expr(mut b, s, sig)?
+    let name = label(mut b, s, sig)
     let call = std.meta.local(mut b, "call")
     let answer = if is_unit(s, sig.return_type) { std.meta.unit(mut b) } else {
         quote { must<$(sig.return_type)>($name, $call.out) }
@@ -236,5 +243,5 @@ priv fn replay_op(mut b: std.meta.Builder, s: std.meta.Schema, call_ty: std.meta
         }
         quote { if $call.ok { $answer } else { $failed } }
     }
-    std.meta.let_expr(mut b, "call", call_ty, quote { recall($name, $args, [..$names]) }, body)
+    std.meta.let_expr(mut b, "call", call_ty, quote { recall($sent) }, body)
 }
