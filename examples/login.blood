@@ -1,0 +1,17 @@
+/// A service that takes a secret.
+namespace examples
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Denied {}
+
+@derive(replay.Replay)
+pub service Login {
+    fn sign_in(user: str, @replay.Replay(secret: true) password: str) -> str fails { Denied }
+}
+
+pub layer Login.Sample: Login {
+    fn sign_in(user: str, password: str) -> str fails { Denied } {
+        if password != "hunter2" { fail Denied {} }
+        "welcome $user"
+    }
+}

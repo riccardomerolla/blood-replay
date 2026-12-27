@@ -74,3 +74,16 @@ test "prices: one missing call stops the test" {
         })?
     }
 }
+
+test "login: a wrong argument beside a secret stops the test" {
+    let none: Vec<replay.Call> = []
+    let tape = provide { replay.Tape.Memory(none), examples.Login.Sample, examples.Login.Record } {
+        let _ = try examples.Login.sign_in("ana", "hunter2")
+        replay.Tape.calls()
+    }
+    provide { std.os.Libc, std.test.TrapChild } {
+        assert_stops("replay: call 1 to sign_in does not match the recorded call to sign_in", || {
+            provide { replay.Tape.Memory(tape), examples.Login.Replay } { let _ = try examples.Login.sign_in("bob", "hunter2") }
+        })?
+    }
+}

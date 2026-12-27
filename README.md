@@ -66,11 +66,29 @@ replay: 1 recorded call was never made, starting with call 2 to price
 If the block fails with an error of its own, you see that error instead. `replay.Tape.left()` tells
 you how many recorded calls are still to come.
 
+## Secrets
+
+Mark a parameter as secret to keep its value out of the recording:
+
+```blood
+@derive(replay.Replay)
+pub service Login {
+    fn sign_in(user: str, @replay.Replay(secret: true) password: str) -> str fails { Denied }
+}
+```
+
+The real service still gets the value, but the tape stores `"<secret>"`. Replay then accepts any
+value there, so changing a password doesn't break a recording.
+
+The mark covers a whole parameter. Anywhere else, such as on an operation or a struct field, it is
+a compile error.
+
 ## Limits
 
-- **Recordings hold every argument and result in plain text.** Nothing is redacted, so check a
-  recording for secrets before you commit it.
-- Arguments, results and errors must derive `std.Json`.
+- **Recordings hold everything else in plain text**, including results, errors and any argument
+  you haven't marked. A secret that the service sends back is recorded. Check a recording before you
+  commit it.
+- Results, errors and arguments that aren't secret must derive `std.Json`.
 - An operation can fail with one error type at most, and cannot take `mut` parameters or return a
   view.
 - You can't derive on a service you don't own, such as `std.sys.Clock`. Wrap it in a small service
