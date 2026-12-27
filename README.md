@@ -60,16 +60,16 @@ test "replays a recording" {
 ```
 
 Typed failures are recorded and replayed too, including operations that can fail with several error
-types: see `examples/orders.blood`. If you rename an error type or a service, record
+types: see `examples/basic/orders.blood`. If you rename an error type or a service, record
 again: recordings store their full names.
 
 `replay.Call` derives `std.Json`, so you can save a
-recording to a file: see `examples/agent_tests.blood`, which records a model and a tool service on
+recording to a file: see `examples/basic/agent_tests.blood`, which records a model and a tool service on
 one tape.
 
 ## A real HTTP call
 
-`releases/` records one HTTPS request to GitHub's API and replays it offline. It shows three things
+`examples/releases/` records one HTTPS request to GitHub's API and replays it offline. It shows three things
 worth copying:
 
 - **Wrap the client in a small service of your own.** `http.Client` belongs to another package, so you
@@ -141,12 +141,19 @@ a compile error.
 ```sh
 blood test
 blood check && blood lint
-refusals/check.sh   # mistakes that must not compile
+tests/refusals/check.sh   # mistakes that must not compile
 ```
 
-The library is `tape.blood` and `derive.blood`. `stop_tests` is a separate package because it
-starts child processes, which needs C access, and `releases` because it needs the HTTP client. The
-library needs neither. The first `blood test` here downloads Blood's HTTP package.
+| Folder | What it holds |
+|---|---|
+| `src/` | The library |
+| `examples/basic/` | Example services and their tests |
+| `examples/releases/` | The HTTPS example |
+| `tests/stop_tests/` | Tests for replay ending a test |
+| `tests/refusals/` | Mistakes that must not compile |
+
+The examples and `stop_tests` are packages of their own, so the library itself needs neither the HTTP
+client nor C access. The first `blood test` here downloads Blood's HTTP package.
 
 ## Licence
 

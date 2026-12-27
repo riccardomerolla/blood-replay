@@ -1,10 +1,10 @@
 /// Records a real HTTPS request, so the tests can replay it offline.
 ///
-/// `blood run releases.main` asks GitHub for Blood's latest release and saves `releases/latest.json`.
+/// `blood run releases.main` asks GitHub for Blood's latest release and saves `examples/releases/latest.json`.
 /// Run it from the top of the repository.
 namespace releases
 
-pub const RECORDING: str = "releases/latest.json"
+pub const RECORDING: str = "examples/releases/latest.json"
 pub const REPO: str = "anomalyco/blood"
 
 /// The few fields we use. The rest of GitHub's answer is never recorded.

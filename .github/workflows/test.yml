@@ -33,4 +33,4 @@ jobs:
       - run: blood check
       - run: blood lint
       - run: blood test
-      - run: refusals/check.sh
+      - run: tests/refusals/check.sh
