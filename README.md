@@ -18,8 +18,11 @@ work. A weekly job runs the same checks on the newest Blood release, as an early
 ## Install
 
 ```sh
-blood pkg add github:riccardomerolla/blood-replay@v0.3.0 --name replay
+blood pkg add github:riccardomerolla/blood-replay@v0.3.0 --name replay --caps=Fs --caps=Env
 ```
+
+The two grants let the library read and write recordings (`Fs`) and read `REPLAY` (`Env`). Without
+them, Blood refuses your tests with `service_wiring`.
 
 ## Use
 

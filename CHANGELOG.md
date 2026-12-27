@@ -21,6 +21,7 @@ After, for both recording and replaying:
 provide { Prices.Live, replay.Tape.File("recordings/prices.json", replay.mode()), Prices.Taped } { .. }
 ```
 
+- Install with `--caps=Fs --caps=Env`: the library now reads and writes files, and reads `REPLAY`.
 - New: `replay.Tape.File(path, mode)` reads and writes the recording. `REPLAY=record blood test`
   records; without it, tests replay and never call the real service.
 - New: `S.Taped` records or replays, as the tape says. `S.Replay` stays, and needs only the tape.
