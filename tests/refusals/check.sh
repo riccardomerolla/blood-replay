@@ -10,7 +10,7 @@ check() {
     name=$(basename "$1" .blood)
     dir="$tmp/$name"
     mkdir -p "$dir/demo"
-    cp "$src/tape.blood" "$src/derive.blood" "$dir/"
+    cp "$src/tape.blood" "$src/derive.blood" "$src/internal.blood" "$dir/"
     cp "$1" "$dir/demo/"
     echo 'Package { name: "replay" }' > "$dir/package.blood"
     echo 'Workspace { members: [".", "demo"] }' > "$dir/workspace.blood"

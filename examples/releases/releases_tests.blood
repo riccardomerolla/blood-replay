@@ -3,25 +3,27 @@ namespace releases
 const ANSWER: str = r#"{"tag_name": "v1.2.3", "published_at": "2026-01-02T03:04:05Z", "prerelease": false, "body": "long notes"}"#
 
 test "a successful answer and a 404 are recorded and replayed" {
-    let none: Vec<replay.Call> = []
-    let calls = provide { http.Client.Stub(.empty()), replay.Tape.Memory(none), GitHub.Live, GitHub.Record } {
-        http.ClientStubCtrl.on_get("/repos/ada/engine/releases/latest", 200, ANSWER)
-        http.ClientStubCtrl.on_get("/repos/ada/empty/releases/latest", 404, "{}")
-        assert headline("ada/engine") == "v1.2.3, released 2026-01-02"
-        assert headline("ada/empty") == "no releases yet"
-        replay.Tape.calls()
-    }
-    assert !std.json.encode(calls).contains("long notes")
-    provide { replay.Tape.Memory(calls), GitHub.Replay } {
-        assert headline("ada/engine") == "v1.2.3, released 2026-01-02"
-        assert headline("ada/empty") == "no releases yet"
+    provide { std.sys.MemFs } {
+        provide { http.Client.Stub(.empty()), GitHub.Live, replay.Tape.File("stub.json", .Record), GitHub.Taped } {
+            http.ClientStubCtrl.on_get("/repos/ada/engine/releases/latest", 200, ANSWER)
+            http.ClientStubCtrl.on_get("/repos/ada/empty/releases/latest", 404, "{}")
+            assert headline("ada/engine") == "v1.2.3, released 2026-01-02"
+            assert headline("ada/empty") == "no releases yet"
+        }
+        assert !std.sys.Fs.read_text("stub.json")?.contains("long notes")
+        provide { replay.Tape.File("stub.json", .Replay), GitHub.Replay } {
+            assert headline("ada/engine") == "v1.2.3, released 2026-01-02"
+            assert headline("ada/empty") == "no releases yet"
+        }
     }
 }
 
+// `REPLAY=record blood test -k "real answer"` asks GitHub again and rewrites the recording.
+// Without it, this test never uses the network.
 test "GitHub's real answer replays offline" {
     provide { std.sys.Host } {
-        let calls: Vec<replay.Call> = std.json.decode<Vec<replay.Call>>(std.sys.Fs.read_text(RECORDING)?)?
-        provide { replay.Tape.Memory(calls), GitHub.Replay } {
+        let mode = replay.mode()
+        provide { http.Client.Host, GitHub.Live, replay.Tape.File(RECORDING, mode), GitHub.Taped } {
             // Update this line after recording again.
             assert headline(REPO) == "v0.0.25, released 2026-12-27"
         }

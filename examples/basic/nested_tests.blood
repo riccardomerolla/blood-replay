@@ -1,0 +1,16 @@
+namespace examples
+
+test "nested: a call made inside another recorded call is not recorded" {
+    provide { std.sys.MemFs } {
+        provide { replay.Tape.File("shop.json", .Record), Prices.Sample, Prices.Taped, Shop.Live, Shop.Taped } {
+            assert Shop.cost("pen") == 24
+            assert (Prices.price("pen") ?? 0) == 12
+        }
+        // The shop's call, then the direct one. The price the shop asked for is part of its answer.
+        assert std.sys.Fs.read_text("shop.json")?.split("\"op\"").len() == 3
+        provide { replay.Tape.File("shop.json", .Replay), Prices.Replay, Shop.Replay } {
+            assert Shop.cost("pen") == 24
+            assert (Prices.price("pen") ?? 0) == 12
+        }
+    }
+}

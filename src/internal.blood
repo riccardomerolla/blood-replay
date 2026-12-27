@@ -1,0 +1,60 @@
+/// What derived layers call. Not for use in tests: anything here can change in any release.
+///
+/// These are `pub` because a deriver can reach only `pub` names.
+namespace replay.internal
+
+/// A call being made now. `args` is an object: each parameter's name and value, with a placeholder
+/// for each secret one. `secret` names the parameters marked secret.
+pub struct Ask {
+    priv service: str,
+    priv op: str,
+    priv args: std.json.Value,
+    priv secret: Vec<str>,
+}
+
+/// A recorded answer: a result, or an error if `error` names one. `value` is its JSON.
+pub struct Recorded { pub error: str, pub value: str }
+
+/// Describes a call. `names` and `args` go together; each of `args` is JSON.
+pub fn ask(service: str, op: str, names: Vec<str>, args: Vec<str>, secret: Vec<str>) -> Ask {
+    let b = std.json.object()
+    for i in 0..names.len() { b.push(names[i], std.json.Value.parse(args[i]) ?? .Null) }
+    Ask { service: service.clone(), op: op.clone(), args: std.json.ObjectBuilder.finish(move b), secret: secret.clone() }
+}
+
+/// For `S.Taped`: the recorded answer, or `.None` to make the real call and pass what it did to `end`.
+pub fn begin(ask: Ask) -> Option<Recorded> needs { replay.Tape } { replay.Tape.begin(ask, true) }
+
+/// For `S.Replay`, which has no real service: the recorded answer, or the test ends.
+pub fn recall(ask: Ask) -> Recorded needs { replay.Tape } {
+    replay.Tape.begin(ask, false) ?? Recorded { error: "", value: "" }
+}
+
+/// Records a result, or an error whose full name is `error`. Ends the test if the value can't be read
+/// back from its own JSON, such as a NaN: a recording that was made can always be replayed.
+pub fn end<T: std.Json>(ask: Ask, error: str, value: T) needs { replay.Tape } {
+    let text = std.json.encode(value)
+    let same = try { std.json.encode(std.json.decode<T>(text)?) == text } catch { std.json.Bad { .. } => false }
+    if !same { stop("the value from ${ask.service}.${ask.op} can't be read back from its JSON, so it can't be replayed") }
+    replay.Tape.end(ask, error, text)
+}
+
+/// `end` for an operation that returns nothing: `()` has no JSON.
+pub fn end_unit(ask: Ask) needs { replay.Tape } { replay.Tape.end(ask, "", "null") }
+
+/// Decodes a recorded value. A value that no longer fits its type ends the test.
+pub fn read<T: std.Json>(op: str, text: str) -> T {
+    loop {
+        match try std.json.decode<T>(text) {
+            .Ok(value) => return value,
+            .Err(_) => stop("the value recorded for $op does not decode"),
+        }
+    }
+}
+
+/// Ends the test when a recorded failure is not one the operation can have now.
+pub fn check_error(op: str, recorded: str, known: str) {
+    if recorded != known { stop("$op was recorded failing with $recorded, which it can no longer fail with") }
+}
+
+priv fn stop(message: str) { provide { std.test.RecordAsserts } { std.test.fail_msg("replay: $message") } }

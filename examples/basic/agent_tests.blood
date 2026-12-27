@@ -1,21 +1,14 @@
 namespace examples
 
-priv fn record_agent() -> Vec<replay.Call> {
-    let none: Vec<replay.Call> = []
-    provide { replay.Tape.Memory(none), Model.Fake, Model.Record, Tools.Fake, Tools.Record } {
-        assert agent("weather?") == "wait 250"
-        replay.Tape.calls()
-    }
-}
-
-test "agent: replays offline from a file" {
+test "agent: two services record on one tape and replay from the file" {
     provide { std.sys.MemFs } {
-        std.sys.write_text("run.json", std.json.format_pretty(std.json.encode(record_agent()))?)?
-        let tape: Vec<replay.Call> = std.json.decode<Vec<replay.Call>>(std.sys.Fs.read_text("run.json")?)?
-        assert tape.len() == 5
-        provide { replay.Tape.Memory(tape), Model.Replay, Tools.Replay } {
+        provide { replay.Tape.File("run.json", .Record), Model.Fake, Model.Taped, Tools.Fake, Tools.Taped } {
             assert agent("weather?") == "wait 250"
-            assert replay.Tape.left() == 0
+        }
+        // Five calls, in the order they were made: model, tool, model, tool, model.
+        assert std.sys.Fs.read_text("run.json")?.split("\"op\"").len() == 6
+        provide { replay.Tape.File("run.json", .Replay), Model.Replay, Tools.Replay } {
+            assert agent("weather?") == "wait 250"
         }
     }
 }

@@ -1,7 +1,7 @@
-/// Records a real HTTPS request, so the tests can replay it offline.
+/// A real HTTPS request, recorded once so that the tests replay it offline.
 ///
-/// `blood run releases.main` asks GitHub for Blood's latest release and saves `examples/releases/latest.json`.
-/// Run it from the top of the repository.
+/// `REPLAY=record blood test -k "real answer"` asks GitHub for Blood's latest release and saves
+/// `examples/releases/latest.json`.
 namespace releases
 
 pub const RECORDING: str = "examples/releases/latest.json"
@@ -39,21 +39,5 @@ pub fn headline(repo: str) -> str needs { GitHub } {
         FetchError.Status(404) => "no releases yet",
         FetchError.Status(code) => "GitHub answered $code",
         FetchError.NoAnswer => "GitHub didn't answer",
-    }
-}
-
-/// Keeps the old recording if the request fails.
-pub fn main() -> u8 fails { std.sys.IoError, std.json.Bad } {
-    let none: Vec<replay.Call> = []
-    provide { http.Client.Host, replay.Tape.Memory(none), GitHub.Live, GitHub.Record } {
-        let line = headline(REPO)
-        let calls = replay.Tape.calls()
-        if !calls[0].ok {
-            std.sys.Stdio.eprintln("nothing recorded: $line")
-            return 1
-        }
-        std.sys.write_text(RECORDING, "${std.json.format_pretty(std.json.encode(calls))?}\n")?
-        std.sys.Stdio.write_out("recorded $line\n")?
-        0
     }
 }

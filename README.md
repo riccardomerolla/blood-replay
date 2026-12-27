@@ -8,6 +8,7 @@ Early and experimental. The recording format can change before 1.0: see the
 
 | replay | Blood |
 |---|---|
+| 0.3.0 (not released yet) | 0.0.25 |
 | 0.2.0 | 0.0.25 |
 | 0.1.0 | 0.0.25 |
 
@@ -20,80 +21,139 @@ work. A weekly job runs the same checks on the newest Blood release, as an early
 blood pkg add github:riccardomerolla/blood-replay@v0.2.0 --name replay
 ```
 
+That installs 0.2.0, the latest release. This page describes 0.3.0, which is on the `next-0.3`
+branch and not released yet. For 0.2.0, read the README at the `v0.2.0` tag.
+
 ## Use
 
-Add `@derive(replay.Replay)` to a service. It writes two layers:
-
-- `Prices.Record` passes each call to the real service and saves it on a tape.
-- `Prices.Replay` answers from the tape and never calls the real service.
+Add `@derive(replay.Replay)` to a service. In a test, put the tape and the derived `Taped` layer
+beside the real one:
 
 ```blood
 namespace demo
 
-@derive(std.Json)
-pub struct Missing {}
+@derive(Eq, Show, std.Json)
+pub struct Release { pub tag_name: str }
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct NoAnswer {}
 
 @derive(replay.Replay)
-pub service Prices {
-    fn price(code: str) -> u32 fails { Missing }
+pub service GitHub {
+    fn latest(repo: str) -> Release fails { NoAnswer }
 }
 
-pub layer Prices.Sample: Prices {
-    fn price(code: str) -> u32 fails { Missing } {
-        if code == "pen" { return 12 }
-        fail Missing {}
-    }
-}
+// Yours: the layer that makes the real request.
+pub layer GitHub.Live: GitHub needs { http.Client } { .. }
 
-test "replays a recording" {
-    let empty: Vec<replay.Call> = []
-    let calls = provide { replay.Tape.Memory(empty), Prices.Sample, Prices.Record } {
-        assert (Prices.price("pen") ?? 0) == 12
-        assert (Prices.price("pad") ?? 0) == 0
-        replay.Tape.calls()
-    }
-    provide { replay.Tape.Memory(calls), Prices.Replay } {
-        assert (Prices.price("pen") ?? 0) == 12
-        assert (Prices.price("pad") ?? 0) == 0
+test "reads the latest release" {
+    provide { std.sys.Host } {
+        let mode = replay.mode()
+        provide { http.Client.Host, GitHub.Live, replay.Tape.File("recordings/latest.json", mode), GitHub.Taped } {
+            assert GitHub.latest("anomalyco/blood")?.tag_name == "v0.0.25"
+        }
     }
 }
 ```
 
-Typed failures are recorded and replayed too, including operations that can fail with several error
-types: see `examples/basic/orders.blood`. If you rename an error type or a service, record
-again: recordings store their full names.
+Record once, then commit the file:
 
-`replay.Call` derives `std.Json`, so you can save a
-recording to a file: see `examples/basic/agent_tests.blood`, which records a model and a tool service on
-one tape.
+```sh
+REPLAY=record blood test -k "latest release"   # calls the real service, writes recordings/latest.json
+blood test                                     # from now on: answers from the file
+```
 
-## A real HTTP call
+The test is the same in both runs. `replay.mode()` reads `REPLAY`: `record` records, unset replays,
+and anything else ends the test. Without `REPLAY=record`, the real service is never called, so CI
+can't record by accident.
 
-`examples/releases/` records one HTTPS request to GitHub's API and replays it offline. It shows three things
-worth copying:
+- Paths start at the folder that holds `workspace.blood`, wherever you run `blood test`.
+- Give each test a file of its own.
+- `REPLAY=record blood test` without `-k` records every test again.
+- Put `Tape.File` in the test's own `provide`. Blood refuses it inside a closure.
 
-- **Wrap the client in a small service of your own.** `http.Client` belongs to another package, so you
-  can't derive on it.
+`examples/releases/` is this example in full, with a real request to GitHub's API.
+
+### The recording
+
+Plain JSON, meant to be read in a review:
+
+```json
+{
+  "format": 3,
+  "calls": [
+    {
+      "service": "demo.GitHub",
+      "op": "latest",
+      "args": {
+        "repo": "anomalyco/blood"
+      },
+      "value": {
+        "tag_name": "v0.0.25"
+      }
+    }
+  ]
+}
+```
+
+A call that failed also has `"error"`, the full name of the error type, and its `value` is the
+error. If you rename an error type, a service or a parameter, record again.
+
+### When a recording run fails
+
+Each finished call is written to `recordings/latest.json.partial`. The file replaces
+`recordings/latest.json` only when the test passes. So a failed run keeps the old recording, and you
+can read what the real service answered in the `.partial` file.
+
+A run that records nothing ends the test: most often a service's `.Taped` layer is missing from the
+`provide` list.
+
+### Without the real service
+
+`GitHub.Replay` needs only the tape, so the test can't reach the real service at all. Use it where
+the real layer can't be built without a key or the network:
+
+```blood
+provide { std.sys.Host, replay.Tape.File("recordings/latest.json", .Replay), GitHub.Replay } { .. }
+```
+
+### Without files
+
+`std.sys.MemFs` keeps the recording in memory. `examples/basic/` tests every example this way:
+
+```blood
+provide { std.sys.MemFs } {
+    provide { replay.Tape.File("prices.json", .Record), Prices.Sample, Prices.Taped } { assert total("pad") == 12 }
+    provide { replay.Tape.File("prices.json", .Replay), Prices.Replay } { assert total("pad") == 12 }
+}
+```
+
+Several services share a tape when you list each one's layer: see `examples/basic/agent_tests.blood`.
+Operations that fail with several error types work too: see `examples/basic/orders.blood`.
+
+## Wrap services you don't own
+
+`http.Client` belongs to another package, so you can't derive on it. `examples/releases/` shows
+what to do instead:
+
+- **Wrap the client in a small service of your own.**
 - **Return only the fields you use.** Everything else in the response stays out of the recording.
 - **Turn the client's error into a small type.** `http.ClientError` can't be saved as JSON.
-
-`blood run releases.main` records again. The tests never use the network.
 
 ## When calls differ
 
 Calls must arrive in the recorded order, to the same service and operation, with the same
-arguments. If not, the test ends at once,
-even when the code under test handles the service's errors:
+arguments. If not, the test ends at once, even when the code under test handles the service's errors:
 
 ```text
-replay: call 2 to demo.Prices.price does not match the recording: argument "code" differs
+replay: call 3 to agent.Model.complete does not match the recording: argument "history" differs at [2].text
 ```
 
 Values are left out, because test logs are often public. To see them while debugging, call
 `replay.Tape.show_values()` at the start of the block:
 
 ```text
-... argument "code" was "pad", now "bag"
+... argument "history" at [2].text was "sunny", now "rain"
 ```
 
 Arguments marked as [secret](#secrets) are never shown.
@@ -104,8 +164,14 @@ An extra call ends the test too. So does a missing one, when the tape's `provide
 replay: 1 recorded call was never made, starting with call 2 to demo.Prices.price
 ```
 
-If the block fails with an error of its own, you see that error instead. `replay.Tape.left()` tells
-you how many recorded calls are still to come.
+If the block fails with an error of its own, you see that error instead.
+
+A missing recording, an empty one, or one made by an older version also ends the test, and says
+what to run:
+
+```text
+replay: there is no recording at recordings/latest.json. Run the test once with REPLAY=record to make it
+```
 
 ## Secrets
 
@@ -118,7 +184,7 @@ pub service Login {
 }
 ```
 
-The real service still gets the value, but the tape stores `"<secret>"`. Replay then accepts any
+The real service still gets the value, but the file stores `"<secret>"`. Replay then accepts any
 value there, so changing a password doesn't break a recording.
 
 The mark covers a whole parameter. Anywhere else, such as on an operation or a struct field, it is
@@ -128,16 +194,16 @@ a compile error.
 
 - **Recordings hold everything else in plain text**, including results, errors and any argument
   you haven't marked. A secret that the service sends back is recorded. Check a recording before you
-  commit it.
+  commit it, and the `.partial` file too if you keep one.
 - Results, errors and arguments that aren't secret must derive `std.Json`.
 - An operation cannot take `mut` parameters or return a view.
 - You can't derive on a service you don't own, such as `std.sys.Clock`. Wrap it in a small service
   of your own.
-- Tests that replay need the native engine, so property tests that draw from `std.Tape` won't work.
 - **Calls made from forked tasks don't replay.** Tasks finish in a different order on each run, so the
   test ends with a mismatch at a different call each time. It never returns a wrong answer.
-- **Don't record two services when one calls the other.** If `Outer`'s real layer calls `Inner` and both
-  are recorded, the recording can't be replayed: the test ends at call 1. Record only `Outer`.
+- When a recorded service's real layer calls another recorded service, only the outer call is
+  recorded. Replay answers the outer call and never makes the inner one.
+- Tests that replay need the native engine, so property tests that draw from `std.Tape` won't work.
 - Not tested: streaming and generic services.
 
 ## Work on it

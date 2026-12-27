@@ -1,11 +1,17 @@
-[
-  {
-    "service": "releases.GitHub",
-    "op": "latest",
-    "args": "[\"anomalyco/blood\"]",
-    "secret": [],
-    "ok": true,
-    "error": "",
-    "out": "{\"tag_name\":\"v0.0.25\",\"published_at\":\"2026-12-27T06:47:00Z\",\"prerelease\":false}"
-  }
-]
+{
+  "format": 3,
+  "calls": [
+    {
+      "service": "releases.GitHub",
+      "op": "latest",
+      "args": {
+        "repo": "anomalyco/blood"
+      },
+      "value": {
+        "tag_name": "v0.0.25",
+        "published_at": "2026-12-27T06:47:00Z",
+        "prerelease": false
+      }
+    }
+  ]
+}

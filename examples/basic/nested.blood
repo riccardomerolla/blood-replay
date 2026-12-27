@@ -1,0 +1,9 @@
+/// A service whose real layer calls another recorded service.
+namespace examples
+
+@derive(replay.Replay)
+pub service Shop { fn cost(code: str) -> u32 }
+
+pub layer Shop.Live: Shop needs { Prices } {
+    fn cost(code: str) -> u32 { (Prices.price(code) ?? 0) * 2 }
+}

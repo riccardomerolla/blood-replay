@@ -1,6 +1,18 @@
 /// Checks that replay ends a test when the calls differ from the recording. Each run happens in a
-/// child process, because a mismatch ends the whole test. Works on macOS and Linux only.
+/// child process, because a stop ends the whole test. Works on macOS and Linux only.
+///
+/// A file tape can only be provided by the test itself, not inside the closure the child runs. So
+/// the test provides it and the child uses it. The parent makes none of the calls, and leaves the
+/// block by failing with `Done`: a block that fails by itself is not checked for missing calls.
+///
+/// A stop when the block ends can't be checked this way, because the block ends in the parent.
+/// `src/tape_tests.blood` checks those messages.
 namespace stop_tests
+
+const TAPE: str = "tape.json"
+
+@derive(Copy)
+struct Done {}
 
 priv fn assert_stops(want: str, run: || -> ()) needs { std.os.Libc, std.test.TrapChild, std.test.Asserts } fails { std.os.Errno } {
     let (status, stderr) = std.test.child_report(run)?
@@ -8,133 +20,207 @@ priv fn assert_stops(want: str, run: || -> ()) needs { std.os.Libc, std.test.Tra
     std.test.assert_msg(stopped && stderr.contains(want), "wanted a stop with `$want`, got status $status, stderr: $stderr")
 }
 
-priv fn record_total() -> Vec<replay.Call> {
-    let none: Vec<replay.Call> = []
-    provide { replay.Tape.Memory(none), examples.Prices.Sample, examples.Prices.Record } {
-        let _ = examples.total("pad")
-        replay.Tape.calls()
-    }
-}
-
-priv fn record_agent() -> Vec<replay.Call> {
-    let none: Vec<replay.Call> = []
-    provide { replay.Tape.Memory(none), examples.Model.Fake, examples.Model.Record, examples.Tools.Fake, examples.Tools.Record } {
-        let _ = examples.agent("weather?")
-        replay.Tape.calls()
-    }
-}
+/// Puts a hand-written recording where the tests replay it from.
+priv fn put(tape: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.write_text(TAPE, tape)? }
 
 test "prices: a wrong second code stops the test" {
-    let tape = record_total()
-    provide { std.os.Libc, std.test.TrapChild } {
-        assert_stops("replay: call 2 to examples.Prices.price does not match the recording: argument \"code\" differs", || {
-            provide { replay.Tape.Memory(tape), examples.Prices.Replay } { let _ = examples.total("bag") }
-        })?
+    provide { std.sys.MemFs, std.os.Libc, std.test.TrapChild } {
+        provide { replay.Tape.File(TAPE, .Record), examples.Prices.Sample, examples.Prices.Taped } { let _ = examples.total("pad") }
+        let left = try {
+            provide { replay.Tape.File(TAPE, .Replay), examples.Prices.Replay } {
+                assert_stops("replay: call 2 to examples.Prices.price does not match the recording: argument \"code\" differs", || {
+                    let _ = examples.total("bag")
+                })?
+                fail Done {}
+            }
+        } catch {
+            Done {} => true
+            _ => ?
+        }
+        assert left
     }
 }
 
-test "agent: a changed prompt stops the test" {
-    let tape = record_agent()
-    provide { std.os.Libc, std.test.TrapChild } {
-        assert_stops("replay: call 1 to examples.Model.complete does not match the recording: argument \"history\" differs", || {
-            provide { replay.Tape.Memory(tape), examples.Model.Replay, examples.Tools.Replay } { let _ = examples.agent("Weather?") }
-        })?
+test "prices: the taped layer stops the test in the same way" {
+    provide { std.sys.MemFs, std.os.Libc, std.test.TrapChild } {
+        provide { replay.Tape.File(TAPE, .Record), examples.Prices.Sample, examples.Prices.Taped } { let _ = examples.total("pad") }
+        let left = try {
+            provide { replay.Tape.File(TAPE, .Replay), examples.Prices.Sample, examples.Prices.Taped } {
+                assert_stops("replay: call 2 to examples.Prices.price does not match the recording: argument \"code\" differs", || {
+                    let _ = examples.total("bag")
+                })?
+                fail Done {}
+            }
+        } catch {
+            Done {} => true
+            _ => ?
+        }
+        assert left
+    }
+}
+
+test "agent: a changed prompt stops the test, and says where" {
+    provide { std.sys.MemFs, std.os.Libc, std.test.TrapChild } {
+        provide { replay.Tape.File(TAPE, .Record), examples.Model.Fake, examples.Model.Taped, examples.Tools.Fake, examples.Tools.Taped } { let _ = examples.agent("weather?") }
+        let left = try {
+            provide { replay.Tape.File(TAPE, .Replay), examples.Model.Replay, examples.Tools.Replay } {
+                assert_stops("replay: call 1 to examples.Model.complete does not match the recording: argument \"history\" differs at [0].text", || {
+                    let _ = examples.agent("Weather?")
+                })?
+                fail Done {}
+            }
+        } catch {
+            Done {} => true
+            _ => ?
+        }
+        assert left
     }
 }
 
 test "agent: an extra call stops the test" {
-    let tape = record_agent()
-    provide { std.os.Libc, std.test.TrapChild } {
-        assert_stops("replay: call 6 to examples.Tools.log is extra, the recording has ended", || {
-            provide { replay.Tape.Memory(tape), examples.Model.Replay, examples.Tools.Replay } {
-                let _ = examples.agent("weather?")
-                examples.Tools.log("one more")
+    provide { std.sys.MemFs, std.os.Libc, std.test.TrapChild } {
+        provide { replay.Tape.File(TAPE, .Record), examples.Model.Fake, examples.Model.Taped, examples.Tools.Fake, examples.Tools.Taped } { let _ = examples.agent("weather?") }
+        let left = try {
+            provide { replay.Tape.File(TAPE, .Replay), examples.Model.Replay, examples.Tools.Replay } {
+                assert_stops("replay: call 6 to examples.Tools.log is extra, the recording has ended", || {
+                    let _ = examples.agent("weather?")
+                    examples.Tools.log("one more")
+                })?
+                fail Done {}
             }
-        })?
-    }
-}
-
-test "agent: missing calls stop the test" {
-    let tape = record_agent()
-    provide { std.os.Libc, std.test.TrapChild } {
-        assert_stops("replay: 4 recorded calls were never made, starting with call 2 to examples.Tools.run", || {
-            provide { replay.Tape.Memory(tape), examples.Model.Replay, examples.Tools.Replay } {
-                let first: Vec<examples.Message> = [examples.Message { role: "user", text: "weather?" }]
-                let _ = try examples.Model.complete(first, 0.2)
-            }
-        })?
-    }
-}
-
-test "prices: one missing call stops the test" {
-    let tape = record_total()
-    provide { std.os.Libc, std.test.TrapChild } {
-        assert_stops("replay: 1 recorded call was never made, starting with call 2 to examples.Prices.price", || {
-            provide { replay.Tape.Memory(tape), examples.Prices.Replay } { let _ = examples.Prices.price("pen") ?? 0 }
-        })?
+        } catch {
+            Done {} => true
+            _ => ?
+        }
+        assert left
     }
 }
 
 test "login: a wrong argument beside a secret stops the test" {
-    let none: Vec<replay.Call> = []
-    let tape = provide { replay.Tape.Memory(none), examples.Login.Sample, examples.Login.Record } {
-        let _ = try examples.Login.sign_in("ana", "hunter2")
-        replay.Tape.calls()
-    }
-    provide { std.os.Libc, std.test.TrapChild } {
-        assert_stops("replay: call 1 to examples.Login.sign_in does not match the recording: argument \"user\" differs", || {
-            provide { replay.Tape.Memory(tape), examples.Login.Replay } { let _ = try examples.Login.sign_in("bob", "hunter2") }
-        })?
+    provide { std.sys.MemFs, std.os.Libc, std.test.TrapChild } {
+        provide { replay.Tape.File(TAPE, .Record), examples.Login.Sample, examples.Login.Taped } { let _ = try examples.Login.sign_in("ana", "hunter2") }
+        let left = try {
+            provide { replay.Tape.File(TAPE, .Replay), examples.Login.Replay } {
+                assert_stops("replay: call 1 to examples.Login.sign_in does not match the recording: argument \"user\" differs", || {
+                    let _ = try examples.Login.sign_in("bob", "hunter2")
+                })?
+                fail Done {}
+            }
+        } catch {
+            Done {} => true
+            _ => ?
+        }
+        assert left
     }
 }
 
 test "orders: an unknown recorded error stops the test" {
-    let tape: Vec<replay.Call> = [
-        replay.Call { service: "examples.Orders", op: "place", args: "[\"pen\"]", secret: [], ok: false, error: "examples.Renamed", out: "{}" },
-    ]
-    provide { std.os.Libc, std.test.TrapChild } {
-        assert_stops("replay: examples.Orders.place was recorded failing with examples.Renamed, which it can no longer fail with", || {
-            provide { replay.Tape.Memory(tape), examples.Orders.Replay } { let _ = examples.Orders.place("pen") ?? 0 }
-        })?
+    provide { std.sys.MemFs, std.os.Libc, std.test.TrapChild } {
+        put(r#"{"format":3,"calls":[{"service":"examples.Orders","op":"place","args":{"item":"pen"},"error":"examples.Renamed","value":{}}]}"#)?
+        let left = try {
+            provide { replay.Tape.File(TAPE, .Replay), examples.Orders.Replay } {
+                assert_stops("replay: examples.Orders.place was recorded failing with examples.Renamed, which it can no longer fail with", || {
+                    let _ = examples.Orders.place("pen") ?? 0
+                })?
+                fail Done {}
+            }
+        } catch {
+            Done {} => true
+            _ => ?
+        }
+        assert left
+    }
+}
+
+test "orders: a recorded value that no longer fits its type stops the test" {
+    provide { std.sys.MemFs, std.os.Libc, std.test.TrapChild } {
+        put(r#"{"format":3,"calls":[{"service":"examples.Orders","op":"place","args":{"item":"pen"},"value":"seven"}]}"#)?
+        let left = try {
+            provide { replay.Tape.File(TAPE, .Replay), examples.Orders.Replay } {
+                assert_stops("replay: the value recorded for examples.Orders.place does not decode", || {
+                    let _ = examples.Orders.place("pen") ?? 0
+                })?
+                fail Done {}
+            }
+        } catch {
+            Done {} => true
+            _ => ?
+        }
+        assert left
     }
 }
 
 test "prices: show_values prints the values that differ" {
-    let tape = record_total()
-    provide { std.os.Libc, std.test.TrapChild } {
-        assert_stops("does not match the recording: argument \"code\" was \"pad\", now \"bag\"", || {
-            provide { replay.Tape.Memory(tape), examples.Prices.Replay } {
-                replay.Tape.show_values()
-                let _ = examples.total("bag")
+    provide { std.sys.MemFs, std.os.Libc, std.test.TrapChild } {
+        provide { replay.Tape.File(TAPE, .Record), examples.Prices.Sample, examples.Prices.Taped } { let _ = examples.total("pad") }
+        let left = try {
+            provide { replay.Tape.File(TAPE, .Replay), examples.Prices.Replay } {
+                assert_stops("does not match the recording: argument \"code\" was \"pad\", now \"bag\"", || {
+                    replay.Tape.show_values()
+                    let _ = examples.total("bag")
+                })?
+                fail Done {}
             }
-        })?
+        } catch {
+            Done {} => true
+            _ => ?
+        }
+        assert left
     }
 }
 
 test "agent: a different operation stops the test" {
-    let tape = record_agent()
-    provide { std.os.Libc, std.test.TrapChild } {
-        assert_stops("replay: call 1 is to examples.Tools.log, but the recording has examples.Model.complete", || {
-            provide { replay.Tape.Memory(tape), examples.Tools.Replay } { examples.Tools.log("hi") }
-        })?
+    provide { std.sys.MemFs, std.os.Libc, std.test.TrapChild } {
+        provide { replay.Tape.File(TAPE, .Record), examples.Model.Fake, examples.Model.Taped, examples.Tools.Fake, examples.Tools.Taped } { let _ = examples.agent("weather?") }
+        let left = try {
+            provide { replay.Tape.File(TAPE, .Replay), examples.Tools.Replay } {
+                assert_stops("replay: call 1 is to examples.Tools.log, but the recording has examples.Model.complete", || {
+                    examples.Tools.log("hi")
+                })?
+                fail Done {}
+            }
+        } catch {
+            Done {} => true
+            _ => ?
+        }
+        assert left
     }
 }
 
 test "mirror: services with the same operations are not mixed up" {
-    let none: Vec<replay.Call> = []
-    let tape = provide {
-        replay.Tape.Memory(none),
-        examples.Primary.Sample, examples.Primary.Record, examples.Backup.Sample, examples.Backup.Record,
-    } {
-        let _ = examples.Primary.get(1)
-        let _ = examples.Backup.get(1)
-        replay.Tape.calls()
-    }
-    provide { std.os.Libc, std.test.TrapChild } {
-        assert_stops("replay: call 1 is to examples.Backup.get, but the recording has examples.Primary.get", || {
-            provide { replay.Tape.Memory(tape), examples.Primary.Replay, examples.Backup.Replay } {
-                let _ = examples.Backup.get(1)
+    provide { std.sys.MemFs, std.os.Libc, std.test.TrapChild } {
+        provide { replay.Tape.File(TAPE, .Record), examples.Primary.Sample, examples.Primary.Taped, examples.Backup.Sample, examples.Backup.Taped } {
+            let _ = examples.Primary.get(1)
+            let _ = examples.Backup.get(1)
+        }
+        let left = try {
+            provide { replay.Tape.File(TAPE, .Replay), examples.Primary.Replay, examples.Backup.Replay } {
+                assert_stops("replay: call 1 is to examples.Backup.get, but the recording has examples.Primary.get", || {
+                    let _ = examples.Backup.get(1)
+                })?
+                fail Done {}
             }
-        })?
+        } catch {
+            Done {} => true
+            _ => ?
+        }
+        assert left
+    }
+}
+
+test "recording: a replay-only layer stops the test" {
+    provide { std.sys.MemFs, std.os.Libc, std.test.TrapChild } {
+        let left = try {
+            provide { replay.Tape.File(TAPE, .Record), examples.Prices.Replay } {
+                assert_stops("replay: tape.json is being recorded, but examples.Prices.Replay has no real service to call. Use examples.Prices.Taped", || {
+                    let _ = examples.total("pad")
+                })?
+                fail Done {}
+            }
+        } catch {
+            Done {} => true
+            _ => ?
+        }
+        assert left
     }
 }

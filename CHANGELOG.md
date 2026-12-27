@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.3.0 (not released yet)
+
+Tested with Blood 0.0.25.
+
+**Recordings made with 0.2.0 no longer load, and the wiring changed. Record again.**
+
+Before:
+
+```blood
+let none: Vec<replay.Call> = []
+let calls = provide { replay.Tape.Memory(none), Prices.Live, Prices.Record } { ..; replay.Tape.calls() }
+// save `calls` yourself, load them yourself, then:
+provide { replay.Tape.Memory(calls), Prices.Replay } { .. }
+```
+
+After, for both recording and replaying:
+
+```blood
+provide { Prices.Live, replay.Tape.File("recordings/prices.json", replay.mode()), Prices.Taped } { .. }
+```
+
+- New: `replay.Tape.File(path, mode)` reads and writes the recording. `REPLAY=record blood test`
+  records; without it, tests replay and never call the real service.
+- New: `S.Taped` records or replays, as the tape says. `S.Replay` stays, and needs only the tape.
+- New: recordings have a format number, hold values as JSON and not as JSON inside strings, and
+  name each argument.
+- New: a failed recording run keeps the old recording, and leaves what it recorded in `<path>.partial`.
+- New: a mismatch says where inside an argument: `argument "history" differs at [2].text`.
+- New: a value that can't be read back from its own JSON, such as a NaN, ends the recording run.
+- Fixed: a recorded service whose real layer calls another recorded service could not be replayed.
+- Removed: `S.Record`, `Tape.Memory`, `Tape.calls`, `Tape.left`, `Call`, `Sent`, `SECRET` and the
+  public helper functions. For a tape in memory, provide `std.sys.MemFs`.
+- `Tape.File` can't be provided inside a closure: Blood refuses that for a layer that needs the file system.
+
 ## 0.2.0
 
 Tested with Blood 0.0.25.

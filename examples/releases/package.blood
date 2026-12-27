@@ -1,7 +1,6 @@
 // Separate from `examples` because it needs the HTTP client, which the library doesn't.
 Package {
     name: "releases"
-    entry: "releases.main"
     deps: [
         Dep { name: "replay" }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

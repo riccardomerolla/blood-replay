@@ -1,27 +1,73 @@
 namespace examples
 
-test "prices: records then replays" {
-    let none: Vec<replay.Call> = []
-    let tape: Vec<replay.Call> = provide { replay.Tape.Memory(none), Prices.Sample, Prices.Record } {
-        assert total("pad") == 12
-        replay.Tape.calls()
+test "prices: the same wiring records, then replays" {
+    provide { std.sys.MemFs } {
+        provide { replay.Tape.File("prices.json", .Record), Prices.Sample, Prices.Taped } { assert total("pad") == 12 }
+        provide { replay.Tape.File("prices.json", .Replay), Prices.Sample, Prices.Taped } { assert total("pad") == 12 }
+        // `Prices.Replay` needs no real service at all.
+        provide { replay.Tape.File("prices.json", .Replay), Prices.Replay } { assert total("pad") == 12 }
     }
-    assert tape.len() == 2
-    provide { replay.Tape.Memory(tape), Prices.Replay } {
-        assert total("pad") == 12
-        assert replay.Tape.left() == 0
+}
+
+test "prices: a recording is plain JSON" {
+    provide { std.sys.MemFs } {
+        provide { replay.Tape.File("prices.json", .Record), Prices.Sample, Prices.Taped } { assert total("pad") == 12 }
+        assert std.sys.Fs.read_text("prices.json")? == r#"{
+  "format": 3,
+  "calls": [
+    {
+      "service": "examples.Prices",
+      "op": "price",
+      "args": {
+        "code": "pen"
+      },
+      "value": 12
+    },
+    {
+      "service": "examples.Prices",
+      "op": "price",
+      "args": {
+        "code": "pad"
+      },
+      "error": "examples.Missing",
+      "value": {}
+    }
+  ]
+}
+"#
     }
 }
 
 test "prices: a failure in the test body is not hidden by missing calls" {
-    let calls: Vec<replay.Call> = [
-        replay.Call { service: "examples.Prices", op: "price", args: "[\"pad\"]", secret: [], ok: false, error: "examples.Missing", out: "{}" },
-        replay.Call { service: "examples.Prices", op: "price", args: "[\"pen\"]", secret: [], ok: true, error: "", out: "12" },
-    ]
-    let got = try {
-        provide { replay.Tape.Memory(calls), Prices.Replay } { Prices.price("pad")? }
-    } catch {
-        Missing {} => 99
+    provide { std.sys.MemFs } {
+        provide { replay.Tape.File("prices.json", .Record), Prices.Sample, Prices.Taped } { assert total("pad") == 12 }
+        let got = try {
+            provide { replay.Tape.File("prices.json", .Replay), Prices.Replay } {
+                let _ = Prices.price("pen")?
+                Prices.price("pad")?
+            }
+        } catch {
+            Missing {} => 99
+        }
+        assert got == 99
     }
-    assert got == 99
+}
+
+test "prices: a recording run that fails keeps the old recording" {
+    provide { std.sys.MemFs } {
+        provide { replay.Tape.File("prices.json", .Record), Prices.Sample, Prices.Taped } { assert total("pad") == 12 }
+        let old = std.sys.Fs.read_text("prices.json")?
+        let got = try {
+            provide { replay.Tape.File("prices.json", .Record), Prices.Sample, Prices.Taped } {
+                let _ = Prices.price("pen")?
+                Prices.price("pad")?
+            }
+        } catch {
+            Missing {} => 99
+        }
+        assert got == 99
+        assert std.sys.Fs.read_text("prices.json")? == old
+        // What the failed run did record is kept beside it, to read.
+        assert std.sys.Fs.read_text("prices.json.partial")?.contains("examples.Missing")
+    }
 }
