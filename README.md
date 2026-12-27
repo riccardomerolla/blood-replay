@@ -3,7 +3,13 @@
 Record the calls a [Blood](https://github.com/anomalyco/blood) service receives, then replay them
 in tests without the real service.
 
-Early and experimental. Tested with Blood 0.0.25 on macOS.
+Early and experimental. Tested with Blood 0.0.25 on Linux and macOS.
+
+## Install
+
+```sh
+blood pkg add github:riccardomerolla/blood-replay@v0.1.0 --name replay
+```
 
 ## Use
 
