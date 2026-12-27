@@ -58,8 +58,17 @@ Calls must arrive in the recorded order with the same arguments. If not, the tes
 even when the code under test handles the service's errors:
 
 ```text
-replay: call 2 to price does not match the recorded call to price
+replay: call 2 to price does not match the recorded call to price: argument "code" differs
 ```
+
+Values are left out, because test logs are often public. To see them while debugging, use
+`replay.Tape.ShowValues(calls)` in place of `replay.Tape.Memory(calls)`:
+
+```text
+... argument "code" was "pad", now "bag"
+```
+
+Arguments marked as [secret](#secrets) are never shown.
 
 An extra call ends the test too. So does a missing one, when the tape's `provide` block ends:
 

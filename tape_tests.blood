@@ -1,0 +1,27 @@
+namespace replay
+
+test "args_problem: equal arguments are no problem, however the JSON is spaced" {
+    assert args_problem(["a", "b"], r#"["x",{"n":1}]"#, r#"["x",{"n":1}]"#, false) == ""
+    assert args_problem(["a", "b"], r#"[ "x", { "n": 1 } ]"#, r#"["x",{"n":1}]"#, false) == ""
+    assert args_problem([], "[]", "[]", false) == ""
+}
+
+test "args_problem: names each argument that differs, without values" {
+    let names: Vec<str> = ["a", "b", "c"]
+    assert args_problem(names, r#"["x,]",2,3]"#, r#"["x,]",5,3]"#, false) == "argument \"b\" differs"
+    assert args_problem(names, "[1,2,3]", "[4,2,6]", false) == "argument \"a\" differs; argument \"c\" differs"
+}
+
+test "args_problem: shows values when asked" {
+    assert args_problem(["code"], r#"["pad"]"#, r#"["bag"]"#, true) == "argument \"code\" was \"pad\", now \"bag\""
+}
+
+test "args_problem: never shows a secret, even from a recording made before it was marked" {
+    assert args_problem(["key"], r#"["hunter2"]"#, r#"["<secret>"]"#, true) == "argument \"key\" is secret on one side only, record again"
+    assert args_problem(["key"], r#"["<secret>"]"#, r#"["hunter2"]"#, true) == "argument \"key\" is secret on one side only, record again"
+}
+
+test "args_problem: reports a changed number of arguments and a damaged recording" {
+    assert args_problem(["a", "b"], "[1]", "[1,2]", true) == "it was recorded with 1 argument(s), now it has 2"
+    assert args_problem(["a"], "oops", "[1]", true) == "the recorded arguments are not a JSON list"
+}

@@ -96,7 +96,7 @@ priv fn args_expr(mut b: std.meta.Builder, sig: std.meta.FnSig) -> std.meta.Expr
     let parts: Vec<std.meta.Expr> = []
     for i in 0..sig.params.len() {
         if std.meta.attr_bool(sig.params[i].attrs, "secret")? {
-            parts.push(std.meta.str_lit(mut b, "\"<secret>\""))
+            parts.push(std.meta.str_lit(mut b, SECRET))
             continue
         }
         let p = std.meta.param(mut b, i.to_u32())
@@ -219,6 +219,7 @@ priv fn failure_arm(
 priv fn replay_op(mut b: std.meta.Builder, s: std.meta.Schema, call_ty: std.meta.Ty, sig: std.meta.FnSig) -> std.meta.Expr fails { std.meta.Refused } {
     let args = args_expr(mut b, sig)?
     let name = std.meta.str_lit(mut b, sig.name)
+    let names: Vec<std.meta.Expr> = [std.meta.str_lit(mut b, p.name) for p in sig.params]
     let call = std.meta.local(mut b, "call")
     let answer = if is_unit(s, sig.return_type) { std.meta.unit(mut b) } else {
         quote { must<$(sig.return_type)>($name, $call.out) }
@@ -235,5 +236,5 @@ priv fn replay_op(mut b: std.meta.Builder, s: std.meta.Schema, call_ty: std.meta
         }
         quote { if $call.ok { $answer } else { $failed } }
     }
-    std.meta.let_expr(mut b, "call", call_ty, quote { recall($name, $args) }, body)
+    std.meta.let_expr(mut b, "call", call_ty, quote { recall($name, $args, [..$names]) }, body)
 }

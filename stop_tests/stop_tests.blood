@@ -27,7 +27,7 @@ priv fn record_agent() -> Vec<replay.Call> {
 test "prices: a wrong second code stops the test" {
     let tape = record_total()
     provide { std.os.Libc, std.test.TrapChild } {
-        assert_stops("replay: call 2 to price does not match the recorded call to price", || {
+        assert_stops("replay: call 2 to price does not match the recorded call to price: argument \"code\" differs", || {
             provide { replay.Tape.Memory(tape), examples.Prices.Replay } { let _ = examples.total("bag") }
         })?
     }
@@ -36,7 +36,7 @@ test "prices: a wrong second code stops the test" {
 test "agent: a changed prompt stops the test" {
     let tape = record_agent()
     provide { std.os.Libc, std.test.TrapChild } {
-        assert_stops("replay: call 1 to complete does not match the recorded call to complete", || {
+        assert_stops("replay: call 1 to complete does not match the recorded call to complete: argument \"history\" differs", || {
             provide { replay.Tape.Memory(tape), examples.Model.Replay, examples.Tools.Replay } { let _ = examples.agent("Weather?") }
         })?
     }
@@ -82,7 +82,7 @@ test "login: a wrong argument beside a secret stops the test" {
         replay.Tape.calls()
     }
     provide { std.os.Libc, std.test.TrapChild } {
-        assert_stops("replay: call 1 to sign_in does not match the recorded call to sign_in", || {
+        assert_stops("replay: call 1 to sign_in does not match the recorded call to sign_in: argument \"user\" differs", || {
             provide { replay.Tape.Memory(tape), examples.Login.Replay } { let _ = try examples.Login.sign_in("bob", "hunter2") }
         })?
     }
@@ -95,6 +95,24 @@ test "orders: an unknown recorded error stops the test" {
     provide { std.os.Libc, std.test.TrapChild } {
         assert_stops("replay: place was recorded failing with examples.Renamed, which it can no longer fail with", || {
             provide { replay.Tape.Memory(tape), examples.Orders.Replay } { let _ = examples.Orders.place("pen") ?? 0 }
+        })?
+    }
+}
+
+test "prices: ShowValues prints the values that differ" {
+    let tape = record_total()
+    provide { std.os.Libc, std.test.TrapChild } {
+        assert_stops("match the recorded call to price: argument \"code\" was \"pad\", now \"bag\"", || {
+            provide { replay.Tape.ShowValues(tape), examples.Prices.Replay } { let _ = examples.total("bag") }
+        })?
+    }
+}
+
+test "agent: a different operation stops the test" {
+    let tape = record_agent()
+    provide { std.os.Libc, std.test.TrapChild } {
+        assert_stops("replay: call 1 to log does not match the recorded call to complete", || {
+            provide { replay.Tape.Memory(tape), examples.Tools.Replay } { examples.Tools.log("hi") }
         })?
     }
 }
