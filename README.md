@@ -1,0 +1,87 @@
+# replay
+
+Record the calls a [Blood](https://github.com/anomalyco/blood) service receives, then replay them
+in tests without the real service.
+
+Early and experimental. Tested with Blood 0.0.25 on macOS.
+
+## Use
+
+Add `@derive(replay.Replay)` to a service. It writes two layers:
+
+- `Prices.Record` passes each call to the real service and saves it on a tape.
+- `Prices.Replay` answers from the tape and never calls the real service.
+
+```blood
+namespace demo
+
+@derive(std.Json)
+pub struct Missing {}
+
+@derive(replay.Replay)
+pub service Prices {
+    fn price(code: str) -> u32 fails { Missing }
+}
+
+pub layer Prices.Sample: Prices {
+    fn price(code: str) -> u32 fails { Missing } {
+        if code == "pen" { return 12 }
+        fail Missing {}
+    }
+}
+
+test "replays a recording" {
+    let empty: Vec<replay.Call> = []
+    let calls = provide { replay.Tape.Memory(empty), Prices.Sample, Prices.Record } {
+        assert (Prices.price("pen") ?? 0) == 12
+        assert (Prices.price("pad") ?? 0) == 0
+        replay.Tape.calls()
+    }
+    provide { replay.Tape.Memory(calls), Prices.Replay } {
+        assert (Prices.price("pen") ?? 0) == 12
+        assert (Prices.price("pad") ?? 0) == 0
+        assert replay.Tape.left() == 0
+    }
+}
+```
+
+Typed failures are recorded and replayed too. `replay.Call` derives `std.Json`, so you can save a
+recording to a file: see `examples/agent_tests.blood`, which records a model and a tool service on
+one tape.
+
+## When calls differ
+
+Calls must arrive in the recorded order with the same arguments. If not, the test ends at once,
+even when the code under test handles the service's errors:
+
+```text
+replay: call 2 to price does not match the recorded call to price
+```
+
+An extra call ends the test too. Missing calls do not: check `replay.Tape.left() == 0` yourself.
+
+## Limits
+
+- **Recordings hold every argument and result in plain text.** Nothing is redacted, so check a
+  recording for secrets before you commit it.
+- Arguments, results and errors must derive `std.Json`.
+- An operation can fail with one error type at most, and cannot take `mut` parameters or return a
+  view.
+- You can't derive on a service you don't own, such as `std.sys.Clock`. Wrap it in a small service
+  of your own.
+- Tests that replay need the native engine, so property tests that draw from `std.Tape` won't work.
+- Not tested: concurrent calls, streaming and generic services.
+
+## Work on it
+
+```sh
+blood test
+blood check && blood lint
+```
+
+The library is `tape.blood` and `derive.blood`. `stop_tests` is a separate package because it
+starts child processes, which needs C access; the library doesn't.
+
+## Licence
+
+[MIT](LICENSE)

@@ -1,5 +1,5 @@
 /// A model service and a tool service, the shapes an agent run uses.
-namespace replay
+namespace examples
 
 @derive(Eq, Show, std.Json)
 pub struct Message { pub role: str, pub text: str }
@@ -10,12 +10,12 @@ pub enum Reply { Say(str), UseTool { name: str, input: str } }
 @derive(Eq, Show, std.Json)
 pub enum ModelError { RateLimited { retry_ms: u64 }, Refused(str), Down }
 
-@derive(Replay)
+@derive(replay.Replay)
 pub service Model {
     fn complete(history: Vec<Message>, temperature: f64) -> Reply fails { ModelError }
 }
 
-@derive(Replay)
+@derive(replay.Replay)
 pub service Tools {
     fn run(move name: str, input: str) -> Option<str>
     fn log(line: str)

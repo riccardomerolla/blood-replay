@@ -2,5 +2,5 @@
 Package {
     name: "stop_tests"
     ffi: .Some { value: Ffi {} }
-    deps: [Dep { name: "replay" }]
+    deps: [Dep { name: "replay" }, Dep { name: "examples" }]
 }

@@ -1,30 +1,30 @@
-namespace replay
+namespace examples
 
-priv fn record_agent() -> Vec<Call> {
-    let none: Vec<Call> = []
-    provide { Tape.Memory(none), Model.Fake, Model.Record, Tools.Fake, Tools.Record } {
+priv fn record_agent() -> Vec<replay.Call> {
+    let none: Vec<replay.Call> = []
+    provide { replay.Tape.Memory(none), Model.Fake, Model.Record, Tools.Fake, Tools.Record } {
         assert agent("weather?") == "wait 250"
-        Tape.calls()
+        replay.Tape.calls()
     }
 }
 
 test "agent: replays offline from a file" {
     provide { std.sys.MemFs } {
         std.sys.write_text("run.json", std.json.format_pretty(std.json.encode(record_agent()))?)?
-        let tape: Vec<Call> = std.json.decode<Vec<Call>>(std.sys.Fs.read_text("run.json")?)?
+        let tape: Vec<replay.Call> = std.json.decode<Vec<replay.Call>>(std.sys.Fs.read_text("run.json")?)?
         assert tape.len() == 5
-        provide { Tape.Memory(tape), Model.Replay, Tools.Replay } {
+        provide { replay.Tape.Memory(tape), Model.Replay, Tools.Replay } {
             assert agent("weather?") == "wait 250"
-            assert Tape.left() == 0
+            assert replay.Tape.left() == 0
         }
     }
 }
 
 test "agent: missing calls are counted" {
     let tape = record_agent()
-    provide { Tape.Memory(tape), Model.Replay, Tools.Replay } {
+    provide { replay.Tape.Memory(tape), Model.Replay, Tools.Replay } {
         let first: Vec<Message> = [Message { role: "user", text: "weather?" }]
         assert Model.complete(first, 0.2)? == Reply.UseTool { name: "weather", input: "Rome \"IT\"\n" }
-        assert Tape.left() == 4
+        assert replay.Tape.left() == 4
     }
 }

@@ -1,0 +1,14 @@
+namespace examples
+
+test "prices: records then replays" {
+    let none: Vec<replay.Call> = []
+    let tape: Vec<replay.Call> = provide { replay.Tape.Memory(none), Prices.Sample, Prices.Record } {
+        assert total("pad") == 12
+        replay.Tape.calls()
+    }
+    assert tape.len() == 2
+    provide { replay.Tape.Memory(tape), Prices.Replay } {
+        assert total("pad") == 12
+        assert replay.Tape.left() == 0
+    }
+}

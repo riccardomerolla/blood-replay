@@ -1,9 +1,9 @@
-namespace replay
+namespace examples
 
 @derive(Copy, Eq, Show, std.Json)
 pub struct Missing {}
 
-@derive(Replay)
+@derive(replay.Replay)
 pub service Prices {
     fn price(code: str) -> u32 fails { Missing }
 }
