@@ -12,14 +12,3 @@ test "hand: records then replays" {
         assert Tape.left() == 0
     }
 }
-
-test "hand: MUST FAIL wrong second code" {
-    let none: Vec<Call> = []
-    let tape: Vec<Call> = provide { Tape.Memory(none), Prices.Sample, Prices.HandRecord } {
-        assert total("pad") == 12
-        Tape.calls()
-    }
-    provide { Tape.Memory(tape), Prices.HandReplay } {
-        assert total("bag") == 12
-    }
-}

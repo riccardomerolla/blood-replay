@@ -12,14 +12,3 @@ test "derived: records then replays" {
         assert Tape.left() == 0
     }
 }
-
-test "derived: MUST FAIL wrong second code" {
-    let none: Vec<Call> = []
-    let tape: Vec<Call> = provide { Tape.Memory(none), Prices.Sample, Prices.Record } {
-        assert total("pad") == 12
-        Tape.calls()
-    }
-    provide { Tape.Memory(tape), Prices.Replay } {
-        assert total("bag") == 12
-    }
-}

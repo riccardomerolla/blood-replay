@@ -1,0 +1,6 @@
+// Separate from `replay` because catching a stop forks a child process, which needs C access.
+Package {
+    name: "stop_tests"
+    ffi: .Some { value: Ffi {} }
+    deps: [Dep { name: "replay" }]
+}

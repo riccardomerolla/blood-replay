@@ -20,19 +20,6 @@ test "agent: replays offline from a file" {
     }
 }
 
-test "agent: MUST FAIL changed prompt" {
-    let tape = record_agent()
-    provide { Tape.Memory(tape), Model.Replay, Tools.Replay } { let _ = agent("Weather?") }
-}
-
-test "agent: MUST FAIL extra call" {
-    let tape = record_agent()
-    provide { Tape.Memory(tape), Model.Replay, Tools.Replay } {
-        let _ = agent("weather?")
-        Tools.log("one more")
-    }
-}
-
 test "agent: missing calls are counted" {
     let tape = record_agent()
     provide { Tape.Memory(tape), Model.Replay, Tools.Replay } {

@@ -1,0 +1,72 @@
+/// Checks that replay ends a test when the calls differ from the recording. Each run happens in a
+/// child process, because a mismatch ends the whole test. Works on macOS and Linux only.
+namespace stop_tests
+
+priv fn assert_stops(want: str, run: || -> ()) needs { std.os.Libc, std.test.TrapChild, std.test.Asserts } fails { std.os.Errno } {
+    let (status, stderr) = std.test.child_report(run)?
+    let stopped = std.sys.wait_exit(status) is .Code(code) && code == 1
+    std.test.assert_msg(stopped && stderr.contains(want), "wanted a stop with `$want`, got status $status, stderr: $stderr")
+}
+
+priv fn record_by_hand() -> Vec<replay.Call> {
+    let none: Vec<replay.Call> = []
+    provide { replay.Tape.Memory(none), replay.Prices.Sample, replay.Prices.HandRecord } {
+        let _ = replay.total("pad")
+        replay.Tape.calls()
+    }
+}
+
+priv fn record_total() -> Vec<replay.Call> {
+    let none: Vec<replay.Call> = []
+    provide { replay.Tape.Memory(none), replay.Prices.Sample, replay.Prices.Record } {
+        let _ = replay.total("pad")
+        replay.Tape.calls()
+    }
+}
+
+priv fn record_agent() -> Vec<replay.Call> {
+    let none: Vec<replay.Call> = []
+    provide { replay.Tape.Memory(none), replay.Model.Fake, replay.Model.Record, replay.Tools.Fake, replay.Tools.Record } {
+        let _ = replay.agent("weather?")
+        replay.Tape.calls()
+    }
+}
+
+test "hand: a wrong second code stops the test" {
+    let tape = record_by_hand()
+    provide { std.os.Libc, std.test.TrapChild } {
+        assert_stops("replay: call 2 to price does not match the recorded call to price", || {
+            provide { replay.Tape.Memory(tape), replay.Prices.HandReplay } { let _ = replay.total("bag") }
+        })?
+    }
+}
+
+test "derived: a wrong second code stops the test" {
+    let tape = record_total()
+    provide { std.os.Libc, std.test.TrapChild } {
+        assert_stops("replay: call 2 to price does not match the recorded call to price", || {
+            provide { replay.Tape.Memory(tape), replay.Prices.Replay } { let _ = replay.total("bag") }
+        })?
+    }
+}
+
+test "agent: a changed prompt stops the test" {
+    let tape = record_agent()
+    provide { std.os.Libc, std.test.TrapChild } {
+        assert_stops("replay: call 1 to complete does not match the recorded call to complete", || {
+            provide { replay.Tape.Memory(tape), replay.Model.Replay, replay.Tools.Replay } { let _ = replay.agent("Weather?") }
+        })?
+    }
+}
+
+test "agent: an extra call stops the test" {
+    let tape = record_agent()
+    provide { std.os.Libc, std.test.TrapChild } {
+        assert_stops("replay: call 6 to log is extra, the recording has ended", || {
+            provide { replay.Tape.Memory(tape), replay.Model.Replay, replay.Tools.Replay } {
+                let _ = replay.agent("weather?")
+                replay.Tools.log("one more")
+            }
+        })?
+    }
+}
