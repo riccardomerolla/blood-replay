@@ -1,0 +1,47 @@
+/// A service that sends secrets back: a token in a result, and one in an error.
+namespace examples
+
+/// `token` is renamed in JSON, to show that the mark follows the field and not its JSON name.
+@derive(Eq, Show, std.Json)
+pub struct Session { pub user: str, @std.Json(rename: "tok") @replay.Replay(secret: true) pub token: str }
+
+/// A secret two structs deep.
+@derive(Eq, Show, std.Json)
+pub struct Welcome { pub greeting: str, pub session: Session }
+
+@derive(Eq, Show, std.Json)
+pub struct Expired { pub at: u64, @replay.Replay(secret: true) pub old_token: str }
+
+@derive(Eq, Show, std.Json)
+pub struct Card { pub holder: str, @replay.Replay(secret: true) pub number: str }
+
+@derive(replay.Replay)
+pub service Store {
+    fn sign_in(user: str, @replay.Replay(secret: true) password: str) -> Session fails { Expired, Denied }
+    fn welcome(user: str) -> Welcome
+    fn orders(auth: str) -> Vec<str>
+    fn pay(card: Card) -> str
+    fn note(line: str)
+}
+
+pub layer Store.Sample: Store {
+    fn sign_in(user: str, password: str) -> Session fails { Expired, Denied } {
+        if password == "old" { fail Expired { at: 7, old_token: "token-from-last-year" } }
+        if password.is_empty() { fail Denied {} }
+        Session { user: user.clone(), token: "token-for-$password" }
+    }
+    fn welcome(user: str) -> Welcome {
+        Welcome { greeting: "hello $user", session: Session { user: user.clone(), token: "welcome-token-1" } }
+    }
+    fn orders(auth: str) -> Vec<str> {
+        if auth.starts_with("Bearer token-for-") { ["pen", "pad"] } else { ["denied"] }
+    }
+    fn pay(card: Card) -> str { "paid by ${card.holder}, card ending ${card.number[12..16]}" }
+    fn note(line: str) { let _ = line }
+}
+
+/// The code under test: signs in, then uses the token it got.
+pub fn order_count(password: str) -> u64 needs { Store } {
+    let session = Store.sign_in("ana", password) ?? return 0
+    Store.orders("Bearer ${session.token}").len()
+}

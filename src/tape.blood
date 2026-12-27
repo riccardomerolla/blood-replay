@@ -4,8 +4,12 @@ namespace replay
 /// The number in a recording's `format` field. Raise it whenever older files can't be read.
 priv const FORMAT: u64 = 3
 
-/// What a recording holds in place of a secret argument.
+/// What a recording holds in place of a secret.
 priv const HIDDEN: str = "<secret>"
+
+/// From this length on, a secret is also replaced inside longer strings. A shorter one is replaced
+/// only where it is the whole string: removing every "a" would ruin the recording.
+priv const LONG_SECRET: u64 = 8
 
 /// One recorded call. `args` is an object: each parameter's name and value. `error` is the full name
 /// of the error type, absent when the call returned. `value` is the result or the error.
@@ -33,6 +37,11 @@ priv struct State {
     at: u64,
     /// The task of each real call that is running now. A task that is here twice is inside a nested call.
     busy: Vec<u64>,
+    /// Recording: the calls as they were last written, with secrets hidden. `calls` keeps them as
+    /// they really were, in memory only.
+    written: Vec<Call>,
+    /// Every secret value seen so far, the longest first. In memory only.
+    secrets: Vec<str>,
     /// The block under test failed by itself, so don't also complain about calls it never made.
     failed: bool,
     show: bool,
@@ -62,8 +71,9 @@ pub service Tape {
     /// The recorded answer, or `.None` to make the real call. `live` says whether the layer has a real
     /// service to call: without one, `.None` is never the answer. Ends the test if the call doesn't fit.
     fn begin(ask: internal.Ask, live: bool) -> Option<internal.Recorded>
-    /// Saves what the real call did, after `begin` said to make it. `value` is JSON.
-    fn end(ask: internal.Ask, error: str, value: str)
+    /// Saves what the real call did, after `begin` said to make it. `value` is JSON, and `secrets`
+    /// are the secret text values found in it.
+    fn end(ask: internal.Ask, error: str, value: str, secrets: Vec<str>)
 }
 
 /// A tape kept in the file at `path`, which starts at the folder that holds `workspace.blood`.
@@ -82,7 +92,7 @@ pub layer Tape.File(path: str, mode: Mode): Tape needs { std.sys.Fs } {
     errdefer mark_failed(state)
     fn show_values() { std.sync.Shared.with_mutex<State, ()>(state) { mut st => st.show = true } }
     fn begin(ask: internal.Ask, live: bool) -> Option<internal.Recorded> { begin(state, ask, live) }
-    fn end(ask: internal.Ask, error: str, value: str) { end(state, ask, error, value) }
+    fn end(ask: internal.Ask, error: str, value: str, secrets: Vec<str>) { end(state, ask, error, value, secrets) }
 }
 
 /// Ends the test at once, so code under test cannot catch a mismatch and carry on.
@@ -129,7 +139,55 @@ priv fn open(path: str, mode: Mode) -> std.sync.Shared<std.sync.Mutex<State>> ne
             }
         }
     }
-    std.sync.Shared.new_mutex<State>(State { name: path.clone(), path: full, recording, calls, at: 0, busy: [], failed: false, show: false })
+    std.sync.Shared.new_mutex<State>(State { name: path.clone(), path: full, recording, calls, at: 0, busy: [], written: [], secrets: [], failed: false, show: false })
+}
+
+/// `v` with every known secret replaced, the longest first. Object keys are left
+/// as they are: they are field names far more often than data.
+priv fn hide(v: std.json.Value, secrets: Vec<str>) -> std.json.Value {
+    if secrets.is_empty() { return v.clone() }
+    match v {
+        .Str { value } => {
+            let s = value.clone()
+            for secret in secrets {
+                s = if s == secret { HIDDEN } else if secret.len() >= LONG_SECRET { s.replace(secret, HIDDEN) } else { s }
+            }
+            .Str { value: s }
+        }
+        .List { items } => {
+            let out: buf<std.json.Value> = std.buf.new<std.json.Value>()
+            for i in 0..items.len() { out.push(hide(items[i], secrets)) }
+            .List { items: out }
+        }
+        .Object { keys, values } => {
+            let b = std.json.object()
+            for i in 0..keys.len() { b.push(keys[i], hide(values[i], secrets)) }
+            std.json.ObjectBuilder.finish(move b)
+        }
+        _ => v.clone(),
+    }
+}
+
+/// Remembers new secrets. An empty text is not one, and neither is the placeholder, which is what a
+/// replayed result holds where a secret was.
+///
+/// The longest come first, so that a secret which contains another, such as a token made from a
+/// password, is replaced whole and not in part.
+priv fn learn(mut st: State, secrets: Vec<str>) {
+    for s in secrets {
+        if s.is_empty() || s == HIDDEN || st.secrets.contains(s) { continue }
+        let sorted: Vec<str> = []
+        let placed = false
+        for known in st.secrets {
+            if !placed && known.len() < s.len() {
+                sorted.push(s.clone())
+                placed = true
+            }
+            sorted.push(known.clone())
+        }
+        if !placed { sorted.push(s.clone()) }
+        st.secrets = sorted
+    }
 }
 
 /// Where two values first differ, as a path such as `[2].text`, and the two values there.
@@ -145,9 +203,9 @@ priv fn first_difference(at: str, was: std.json.Value, now: std.json.Value) -> (
 
 /// How the arguments of a call differ from the recorded ones, or "" if they don't. Values are left
 /// out unless `show` is set, and a secret is never shown.
-priv fn difference(was: std.json.Value, ask: internal.Ask, show: bool) -> str {
-    if was == ask.args { return "" }
-    let .Object { keys, values } = ask.args else { return "" }
+priv fn difference(was: std.json.Value, ask: internal.Ask, now: std.json.Value, show: bool) -> str {
+    if was == now { return "" }
+    let .Object { keys, values } = now else { return "" }
     if was.len() != keys.len() { return "it was recorded with ${was.len()} argument(s), now it has ${keys.len()}" }
     let hidden: std.json.Value = .Str { value: HIDDEN }
     let problems: Vec<str> = []
@@ -170,6 +228,12 @@ priv fn difference(was: std.json.Value, ask: internal.Ask, show: bool) -> str {
         }
         let (at, a, b) = first_difference("", old, values[i])
         let place = if at.is_empty() { "" } else { " at $at" }
+        // Only one side holds the placeholder: a secret comes from somewhere new. Printing the other
+        // side could print it.
+        if std.json.encode(a).contains(HIDDEN) != std.json.encode(b).contains(HIDDEN) {
+            problems.push("argument \"$name\" holds a secret on one side only$place: record again")
+            continue
+        }
         problems.push(if show { "argument \"$name\"$place was $a, now $b" } else { "argument \"$name\" differs$place" })
     }
     std.text.join(problems, "; ")
@@ -188,7 +252,7 @@ priv fn play(mut st: State, ask: internal.Ask) -> Step {
     let at = st.at
     let .Some(call) = st.calls.get_cloned(at - 1) else { return halt("call $at to $now is extra, the recording has ended") }
     if call.service != ask.service || call.op != ask.op { return halt("call $at is to $now, but the recording has ${call.service}.${call.op}") }
-    let problem = difference(call.args, ask, st.show)
+    let problem = difference(call.args, ask, hide(ask.args, st.secrets), st.show)
     if !problem.is_empty() { return halt("call $at to $now does not match the recording: $problem") }
     Step { stop: "", answer: .Some(.{ error: call.error ?? "", value: std.json.encode(call.value) }) }
 }
@@ -196,6 +260,7 @@ priv fn play(mut st: State, ask: internal.Ask) -> Step {
 priv fn begin(state: std.sync.Shared<std.sync.Mutex<State>>, ask: internal.Ask, live: bool) -> Option<internal.Recorded> {
     let job = std.tasks.job_id()
     let step = std.sync.Shared.with_mutex<State, Step>(state) { mut st =>
+        learn(mut st, ask.secrets)
         if live && st.recording {
             st.busy.push(job)
             Step { stop: "", answer: .None }
@@ -208,7 +273,7 @@ priv fn begin(state: std.sync.Shared<std.sync.Mutex<State>>, ask: internal.Ask, 
 /// Writes every call so far, and not only when the block ends: a failed `assert` ends the process
 /// without running `defer`, and the calls made until then are worth reading.
 priv fn write_partial(st: State) -> str needs { std.sys.Fs } {
-    let text = std.json.format_pretty(std.json.encode(Recording { format: FORMAT, calls: st.calls.clone() })) ?? ""
+    let text = std.json.format_pretty(std.json.encode(Recording { format: FORMAT, calls: st.written.clone() })) ?? ""
     try {
         std.sys.Fs.make_dir_all(std.path.parent(st.path) ?? ".")?
         std.sys.Fs.write_atomic("${st.path}.partial", "$text\n")?
@@ -216,7 +281,24 @@ priv fn write_partial(st: State) -> str needs { std.sys.Fs } {
     } catch { std.sys.IoError { kind, .. } => "cannot write ${st.name}.partial: $kind" }
 }
 
-priv fn end(state: std.sync.Shared<std.sync.Mutex<State>>, ask: internal.Ask, error: str, value: str) needs { std.sys.Fs } {
+/// Every call so far with the known secrets hidden, for the file. Always made from the calls as
+/// they really were: hiding a short secret first would stop a longer one, learned later, from being
+/// found. Also says which earlier call now reads differently from what was last written, if one
+/// does: it held a secret before the tape knew it was one.
+priv fn hide_all(mut st: State) -> str {
+    let hidden: Vec<Call> = []
+    let leak = ""
+    for i in 0..st.calls.len() {
+        let c = st.calls[i]
+        let now = Call { service: c.service.clone(), op: c.op.clone(), args: hide(c.args, st.secrets), error: c.error.clone(), value: hide(c.value, st.secrets) }
+        if leak.is_empty() && i < st.written.len() && now != st.written[i] { leak = "call ${i + 1} to ${c.service}.${c.op}" }
+        hidden.push(now)
+    }
+    st.written = hidden
+    leak
+}
+
+priv fn end(state: std.sync.Shared<std.sync.Mutex<State>>, ask: internal.Ask, error: str, value: str, secrets: Vec<str>) needs { std.sys.Fs } {
     let job = std.tasks.job_id()
     let problem = std.sync.Shared.with_mutex<State, str>(state) { mut st =>
         let rest: Vec<u64> = []
@@ -229,8 +311,14 @@ priv fn end(state: std.sync.Shared<std.sync.Mutex<State>>, ask: internal.Ask, er
         // never makes this one, so it must not be in the recording.
         if st.busy.contains(job) { return "" }
         let failure: Option<str> = if error.is_empty() { .None } else { .Some(error.clone()) }
+        learn(mut st, secrets)
         st.calls.push(Call { service: ask.service.clone(), op: ask.op.clone(), args: ask.args.clone(), error: failure, value: std.json.Value.parse(value) ?? .Null })
-        write_partial(st)
+        let leak = hide_all(mut st)
+        let problem = write_partial(st)
+        if !problem.is_empty() || leak.is_empty() { return problem }
+        // The file is clean by now, but it would not replay: that earlier call comes before the tape
+        // learns the secret.
+        "a secret of ${ask.service}.${ask.op} was already in $leak, where it is not marked. Mark it there too"
     }
     if !problem.is_empty() { stop(problem) }
 }

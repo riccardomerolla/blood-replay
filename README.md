@@ -8,6 +8,7 @@ Early and experimental. The recording format can change before 1.0: see the
 
 | replay | Blood |
 |---|---|
+| 0.4.0 | 0.0.25 |
 | 0.3.1 | 0.0.25 |
 | 0.3.0 | 0.0.25 |
 | 0.2.0 | 0.0.25 |
@@ -19,7 +20,7 @@ work. A weekly job runs the same checks on the newest Blood release, as an early
 ## Install
 
 ```sh
-blood pkg add github:riccardomerolla/blood-replay@v0.3.1 --name replay --caps=Fs --caps=Env
+blood pkg add github:riccardomerolla/blood-replay@v0.4.0 --name replay --caps=Fs --caps=Env
 ```
 
 The two grants let the library read and write recordings (`Fs`) and read `REPLAY` (`Env`). Without
@@ -176,26 +177,50 @@ replay: there is no recording at recordings/latest.json. Run the test once with 
 
 ## Secrets
 
-Mark a parameter as secret to keep its value out of the recording:
+Mark what must stay out of the recording: a parameter, or a `str` field of a struct that an
+operation takes, returns or fails with.
 
 ```blood
+@derive(Eq, Show, std.Json)
+pub struct Session { pub user: str, @replay.Replay(secret: true) pub token: str }
+
 @derive(replay.Replay)
-pub service Login {
-    fn sign_in(user: str, @replay.Replay(secret: true) password: str) -> str fails { Denied }
+pub service Store {
+    fn sign_in(user: str, @replay.Replay(secret: true) password: str) -> Session fails { Denied }
+    fn orders(auth: str) -> Vec<str>
 }
 ```
 
-The real service still gets the value, but the file stores `"<secret>"`. Replay then accepts any
-value there, so changing a password doesn't break a recording.
+The real service still gets the real values. The file stores `"<secret>"` in their place:
 
-The mark covers a whole parameter. Anywhere else, such as on an operation or a struct field, it is
-a compile error.
+```json
+{ "service": "demo.Store", "op": "sign_in", "args": { "user": "ana", "password": "<secret>" },
+  "value": { "user": "ana", "token": "<secret>" } },
+{ "service": "demo.Store", "op": "orders", "args": { "auth": "Bearer <secret>" }, "value": ["pen", "pad"] }
+```
+
+- **A secret is hidden wherever it appears.** `orders` has no mark, but its `auth` argument carries
+  the token, so the token is hidden there too.
+- **Replay accepts any value for a marked parameter,** so changing a password doesn't break a
+  recording.
+- **Replay hands back the placeholder.** While replaying, `session.token` is `"<secret>"`. Code that
+  passes it on still matches. Code that looks inside a secret can't be tested from a recording.
+- **A secret that was recorded before the tape knew it** ends the recording run and names the call.
+  Mark it there too.
+
+Where a mark would do nothing, it is a compile error: on an operation, a service, a type, a variant,
+a field that isn't a `str`, or a field inside a list, an option, a tuple or an enum. See
+`examples/basic/session.blood`.
 
 ## Limits
 
-- **Recordings hold everything else in plain text**, including results, errors and any argument
-  you haven't marked. A secret that the service sends back is recorded. Check a recording before you
+- **Recordings hold everything you haven't marked in plain text.** Check a recording before you
   commit it, and the `.partial` file too if you keep one.
+- **Hiding works on text values.** A secret shorter than 8 characters is hidden only where it is a
+  whole value, not inside longer text. A marked parameter that isn't a `str` is hidden only as that
+  parameter. The keys of a map are never hidden.
+- **Any value equal to a secret is hidden**, marked or not. If a user is named like their password,
+  the name is recorded as `"<secret>"` too.
 - Results, errors and arguments that aren't secret must derive `std.Json`.
 - An operation cannot take `mut` parameters or return a view.
 - You can't derive on a service you don't own, such as `std.sys.Clock`. Wrap it in a small service

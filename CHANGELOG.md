@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.0
+
+Tested with Blood 0.0.25. Recordings made with 0.3 still load.
+
+- New: `@replay.Replay(secret: true)` also works on a `str` field of a struct that an operation
+  takes, returns or fails with. A token that the service sends back stays out of the recording.
+- New: once the tape has seen a secret text, it hides that text wherever else it appears in the
+  recording, such as a token inside an `auth` argument that has no mark.
+- New: a secret that was already recorded in an earlier call, where it is not marked, ends the
+  recording run and names that call.
+- New: a mark on a field that isn't a `str`, or inside a list, an option, a tuple or an enum, is a
+  compile error.
+- Changed: while replaying, a marked field of a result holds `"<secret>"`.
+- Changed: `replay.internal` functions take the secrets found in a call. They are not for use in tests.
+
 ## 0.3.1
 
 Tested with Blood 0.0.25. No change to the library.

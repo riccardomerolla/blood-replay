@@ -1,0 +1,64 @@
+namespace examples
+
+test "session: a token the service sends back stays out of the recording" {
+    provide { std.sys.MemFs } {
+        provide { replay.Tape.File("store.json", .Record), Store.Sample, Store.Taped } { assert order_count("hunter2-hunter2") == 2 }
+        let text = std.sys.Fs.read_text("store.json")?
+        assert !text.contains("hunter2")
+        assert !text.contains("token-for")
+        // The JSON name of the marked field, and the argument that carried the token.
+        assert text.contains("\"tok\": \"<secret>\"")
+        assert text.contains("\"auth\": \"Bearer <secret>\"")
+        // Replay hands back the placeholder, the code sends it on, and it matches. Any password does.
+        provide { replay.Tape.File("store.json", .Replay), Store.Replay } {
+            assert order_count("another password") == 2
+        }
+        provide { replay.Tape.File("store.json", .Replay), Store.Replay } {
+            assert Store.sign_in("ana", "x")?.token == "<secret>"
+            assert Store.orders("Bearer <secret>").len() == 2
+        }
+    }
+}
+
+test "session: a secret in an error, in a nested struct and in an argument's field" {
+    provide { std.sys.MemFs } {
+        provide { replay.Tape.File("store.json", .Record), Store.Sample, Store.Taped } {
+            let expired: Option<Session> = try Store.sign_in("ana", "old")
+            assert expired is .None
+            assert Store.welcome("ana").session.token == "welcome-token-1"
+            assert Store.pay(Card { holder: "Ana", number: "4000123412341234" }) == "paid by Ana, card ending 1234"
+        }
+        let text = std.sys.Fs.read_text("store.json")?
+        assert !text.contains("token-from-last-year")
+        assert !text.contains("welcome-token-1")
+        assert !text.contains("4000123412341234")
+        assert text.contains("\"old_token\": \"<secret>\"")
+        assert text.contains("\"number\": \"<secret>\"")
+        provide { replay.Tape.File("store.json", .Replay), Store.Replay } {
+            let again: Option<Session> = try Store.sign_in("ana", "old")
+            assert again is .None
+            assert Store.welcome("ana").session.token == "<secret>"
+            // Any card number replays, because the field is marked.
+            assert Store.pay(Card { holder: "Ana", number: "5000999988887777" }) == "paid by Ana, card ending 1234"
+        }
+    }
+}
+
+test "session: a short secret is hidden only where it is the whole text" {
+    provide { std.sys.MemFs } {
+        provide { replay.Tape.File("store.json", .Record), Store.Sample, Store.Taped } {
+            let _: Option<Session> = try Store.sign_in("ana", "pin7")
+            Store.note("the pin7 door")
+        }
+        let text = std.sys.Fs.read_text("store.json")?
+        assert text.contains("\"password\": \"<secret>\"")
+        assert text.contains("the pin7 door")
+    }
+}
+
+test "session: a recording made before 0.4 marks still loads" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("store.json", r#"{"format":3,"calls":[{"service":"examples.Store","op":"orders","args":{"auth":"plain"},"value":["pen"]}]}"#)?
+        provide { replay.Tape.File("store.json", .Replay), Store.Replay } { assert Store.orders("plain").len() == 1 }
+    }
+}

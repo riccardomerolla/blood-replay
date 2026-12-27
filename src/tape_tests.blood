@@ -4,7 +4,8 @@ namespace replay
 /// object; `now` holds the JSON of each new argument.
 priv fn problem(names: Vec<str>, was: str, now: Vec<str>, secret: Vec<str>, show: bool) -> str {
     let recorded = std.json.Value.parse(was) ?? .Null
-    difference(recorded, internal.ask("demo.S", "go", names, now, secret), show)
+    let ask = internal.ask("demo.S", "go", names, now, secret, [])
+    difference(recorded, ask, ask.args, show)
 }
 
 test "difference: equal arguments are no problem, however the file is spaced" {
@@ -82,7 +83,7 @@ test "load: each unusable file says what to run" {
 priv fn state(recording: bool, calls: u64, at: u64) -> State {
     let made: Vec<Call> = []
     for i in 0..calls { made.push(Call { service: "demo.S", op: "go$i", args: .Null, error: .None, value: .Null }) }
-    State { name: "tape.json", path: "tape.json", recording, calls: made, at, busy: [], failed: false, show: false }
+    State { name: "tape.json", path: "tape.json", recording, calls: made, at, busy: [], written: [], secrets: [], failed: false, show: false }
 }
 
 test "unfinished: a replay that made every call, and a recording with calls, are fine" {
@@ -98,4 +99,46 @@ test "unfinished: recorded calls that were never made" {
 
 test "unfinished: a recording with nothing in it" {
     assert unfinished(state(true, 0, 0)) == "nothing was recorded to tape.json. Is each service's `.Taped` layer in the `provide` list?"
+}
+
+priv fn hidden(text: str, secrets: Vec<str>) -> str {
+    std.json.encode(hide(std.json.Value.parse(text) ?? .Null, secrets))
+}
+
+test "hide: replaces a secret wherever it is a value, and inside longer text when it is long" {
+    let secrets: Vec<str> = ["token-12345", "pin7"]
+    assert hidden(r#"{"a":"token-12345","b":["Bearer token-12345",{"c":"pin7"}],"n":7}"#, secrets) == r#"{"a":"<secret>","b":["Bearer <secret>",{"c":"<secret>"}],"n":7}"#
+    assert hidden(r#""the pin7 door""#, secrets) == r#""the pin7 door""#
+}
+
+test "hide: leaves object keys and other values alone" {
+    assert hidden(r#"{"token-12345":1,"x":true,"y":null}"#, ["token-12345"]) == r#"{"token-12345":1,"x":true,"y":null}"#
+    assert hidden(r#"{"a":"b"}"#, []) == r#"{"a":"b"}"#
+}
+
+test "difference: a secret on one side only is never printed" {
+    let recorded = std.json.Value.parse(r#"{"auth":"Bearer <secret>"}"#) ?? .Null
+    let ask = internal.ask("demo.S", "go", ["auth"], [r#""Bearer real-token-9""#], [], [])
+    assert difference(recorded, ask, ask.args, true) == "argument \"auth\" holds a secret on one side only: record again"
+}
+
+test "learn: keeps the longest secret first, so one that contains another is hidden whole" {
+    let st = state(true, 0, 0)
+    learn(mut st, ["hunter2-hunter2", "", "<secret>"])
+    learn(mut st, ["token-for-hunter2-hunter2", "pin7", "hunter2-hunter2"])
+    assert st.secrets == ["token-for-hunter2-hunter2", "hunter2-hunter2", "pin7"]
+    assert std.json.encode(hide(.Str { value: "Bearer token-for-hunter2-hunter2" }, st.secrets)) == r#""Bearer <secret>""#
+}
+
+test "hide_all: a long secret learned after a short one inside it is still hidden whole" {
+    let st = state(true, 0, 0)
+    learn(mut st, ["hunter2-hunter2"])
+    st.calls.push(Call { service: "demo.S", op: "go", args: .Null, error: .None, value: .Str { value: "token-for-hunter2-hunter2" } })
+    assert hide_all(mut st) == ""
+    assert st.written[0].value == .Str { value: "token-for-<secret>" }
+    // The token turns out to be a secret too. The first call is rewritten, and reported.
+    learn(mut st, ["token-for-hunter2-hunter2"])
+    st.calls.push(Call { service: "demo.S", op: "next", args: .Null, error: .None, value: .Null })
+    assert hide_all(mut st) == "call 1 to demo.S.go"
+    assert st.written[0].value == .Str { value: "<secret>" }
 }

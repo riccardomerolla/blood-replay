@@ -224,3 +224,41 @@ test "recording: a replay-only layer stops the test" {
         assert left
     }
 }
+
+test "secrets: one that was already recorded where it is not marked stops the test" {
+    provide { std.sys.MemFs, std.os.Libc, std.test.TrapChild } {
+        let left = try {
+            provide { replay.Tape.File(TAPE, .Record), examples.Store.Sample, examples.Store.Taped } {
+                assert_stops("replay: a secret of examples.Store.sign_in was already in call 1 to examples.Store.note, where it is not marked. Mark it there too", || {
+                    examples.Store.note("my password is hunter2-hunter2")
+                    let _: Option<examples.Session> = try examples.Store.sign_in("ana", "hunter2-hunter2")
+                })?
+                fail Done {}
+            }
+        } catch {
+            Done {} => true
+            _ => ?
+        }
+        assert left
+    }
+}
+
+test "secrets: a token that reaches a call from somewhere new stops the test, unprinted" {
+    provide { std.sys.MemFs, std.os.Libc, std.test.TrapChild } {
+        provide { replay.Tape.File(TAPE, .Record), examples.Store.Sample, examples.Store.Taped } { let _ = examples.order_count("hunter2-hunter2") }
+        let left = try {
+            provide { replay.Tape.File(TAPE, .Replay), examples.Store.Replay } {
+                assert_stops("replay: call 2 to examples.Store.orders does not match the recording: argument \"auth\" holds a secret on one side only: record again", || {
+                    replay.Tape.show_values()
+                    let _ = examples.Store.sign_in("ana", "x") ?? examples.Session { user: "", token: "" }
+                    let _ = examples.Store.orders("Bearer a-real-token-from-elsewhere")
+                })?
+                fail Done {}
+            }
+        } catch {
+            Done {} => true
+            _ => ?
+        }
+        assert left
+    }
+}

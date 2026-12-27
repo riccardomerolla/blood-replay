@@ -6,9 +6,15 @@
 /// Use `S.Taped`. Use `S.Replay` where the real layer can't be built or must not be reachable.
 namespace replay
 
-/// What `@replay.Replay(..)` may set on a parameter.
+/// What `@replay.Replay(..)` may set.
 ///
-/// - `secret`: record a placeholder instead of the value. Replay then accepts any value.
+/// `secret: true` keeps a value out of the recording. It goes on
+///
+/// - a parameter: a placeholder is recorded, and replay accepts any value;
+/// - a `str` field of a struct that an operation takes, returns or fails with.
+///
+/// Once the tape has seen a secret text, it hides that text wherever else it appears in the
+/// recording. Anywhere the mark would do nothing, it is a compile error.
 @derive(Copy)
 pub struct ReplayAttrs { pub secret: bool = false }
 
@@ -32,7 +38,7 @@ priv fn refuse(op: str, why: str) -> std.meta.Refused {
 }
 
 priv fn misplaced(place: str) -> std.meta.Refused {
-    std.meta.Refused { field: "", reason: "`@replay.Replay(..)` works only on a parameter; on $place it would be ignored" }
+    std.meta.Refused { field: "", reason: "`@replay.Replay(..)` works only on a parameter or on a `str` field of a struct; on $place it would be ignored" }
 }
 
 priv fn marked_by(s: std.meta.Schema, attrs: Vec<std.meta.Attr>) -> bool {
@@ -40,17 +46,26 @@ priv fn marked_by(s: std.meta.Schema, attrs: Vec<std.meta.Attr>) -> bool {
     false
 }
 
-/// Refuses a mark on a type or field the service uses. Ignoring it would record the secret.
+/// Refuses a mark that would do nothing: on a type, a variant, an enum's field, or a field that is
+/// not a `str`. Ignoring it would record the secret.
 priv fn check_marks(s: std.meta.Schema) fails { std.meta.Refused } {
     for i in 0..s.defs.len() {
         let info = s.defs[i]
         if i < s.def_attrs.len() && s.def_attrs[i].len() > 0 { fail misplaced("`${info.name}`") }
         match info.shape {
-            .Struct { fields, .. } => check_fields(info.name, fields)?,
+            .Struct { fields, .. } => {
+                for f in fields {
+                    if f.attrs.len() > 0 && !(std.meta.ty_node(s, f.ty) is .Str) {
+                        fail misplaced("field `${info.name}.${f.name}`, which is not a `str`,")
+                    }
+                }
+            }
             .Enum { variants, .. } => {
                 for v in variants {
                     if v.attrs.len() > 0 { fail misplaced("variant `${info.name}.${v.name}`") }
-                    check_fields("${info.name}.${v.name}", v.fields)?
+                    for f in v.fields {
+                        if f.attrs.len() > 0 { fail misplaced("field `${info.name}.${v.name}.${f.name}`") }
+                    }
                 }
             }
             _ => {}
@@ -58,9 +73,67 @@ priv fn check_marks(s: std.meta.Schema) fails { std.meta.Refused } {
     }
 }
 
-priv fn check_fields(owner: str, fields: Vec<std.meta.Field>) fails { std.meta.Refused } {
+/// Whether a marked field can be found anywhere under `ty`. `seen` holds the definitions already
+/// looked at, so that a type that contains itself ends.
+priv fn hides(s: std.meta.Schema, ty: std.meta.Ty, mut seen: Vec<u64>) -> bool {
+    match std.meta.ty_node(s, ty) {
+        .Named { def, args } => {
+            for a in args { if hides(s, a, mut seen) { return true } }
+            if seen.contains(def.id) { return false }
+            seen.push(def.id)
+            match std.meta.def_info(s, def).shape {
+                .Struct { fields, .. } => any_hides(s, fields, mut seen),
+                .Enum { variants, .. } => {
+                    for v in variants { if any_hides(s, v.fields, mut seen) { return true } }
+                    false
+                }
+                _ => false,
+            }
+        }
+        .Tuple { items } => {
+            for i in items { if hides(s, i, mut seen) { return true } }
+            false
+        }
+        .Buf { elem } | .Slice { elem } | .View { elem } => hides(s, elem, mut seen),
+        _ => false,
+    }
+}
+
+priv fn any_hides(s: std.meta.Schema, fields: Vec<std.meta.Field>, mut seen: Vec<u64>) -> bool {
+    for f in fields { if f.attrs.len() > 0 || hides(s, f.ty, mut seen) { return true } }
+    false
+}
+
+/// Adds to `out` an expression for every marked field that `value`, of type `ty`, holds. Only plain
+/// struct fields can be followed, as in `value.session.token`. A marked field anywhere else under
+/// `ty` is refused: leaving it out would record the secret.
+priv fn secrets_in(mut b: std.meta.Builder, s: std.meta.Schema, op: str, ty: std.meta.Ty, value: std.meta.Expr, mut out: Vec<std.meta.Expr>) fails { std.meta.Refused } {
+    let seen: Vec<u64> = []
+    if !hides(s, ty, mut seen) { return }
+    let .Named { def, args } = std.meta.ty_node(s, ty) else {
+        fail refuse(op, "a secret field inside a list, an option or a tuple can't be reached")
+    }
+    if args.len() > 0 { fail refuse(op, "a secret field inside `${std.meta.def_info(s, def).name}` can't be reached") }
+    secrets_of(mut b, s, op, def, value, mut out)?
+}
+
+/// The same for a type known by its definition, such as an error.
+priv fn secrets_of(mut b: std.meta.Builder, s: std.meta.Schema, op: str, def: std.meta.Def, value: std.meta.Expr, mut out: Vec<std.meta.Expr>) fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, def)
+    if info.shape is .Enum { variants, .. } {
+        for v in variants {
+            let seen: Vec<u64> = [def.id]
+            if any_hides(s, v.fields, mut seen) { fail refuse(op, "a secret field inside `${info.name}.${v.name}` can't be reached") }
+        }
+    }
+    let .Struct { fields, .. } = info.shape else { return }
     for f in fields {
-        if f.attrs.len() > 0 { fail misplaced("field `$owner.${f.name}`") }
+        let at = std.meta.field_expr(mut b, value, f.name)
+        if f.attrs.len() > 0 {
+            if std.meta.attr_bool(f.attrs, "secret")? { out.push(std.meta.copy_expr(mut b, at)) }
+        } else {
+            secrets_in(mut b, s, op, f.ty, at, mut out)?
+        }
     }
 }
 
@@ -98,23 +171,27 @@ priv fn check_op(s: std.meta.Schema, op: std.meta.OpSig) fails { std.meta.Refuse
 
 priv fn is_unit(s: std.meta.Schema, t: std.meta.Ty) -> bool { std.meta.ty_node(s, t) is .Unit }
 
-/// The call as an `Ask`, with a placeholder for each secret.
+/// The call as an `Ask`, with a placeholder for each secret parameter.
 priv fn sent_expr(mut b: std.meta.Builder, s: std.meta.Schema, sig: std.meta.FnSig) -> std.meta.Expr fails { std.meta.Refused } {
     let parts: Vec<std.meta.Expr> = []
+    let marked: Vec<std.meta.Expr> = []
     let secrets: Vec<std.meta.Expr> = []
     for i in 0..sig.params.len() {
+        let p = std.meta.param(mut b, i.to_u32())
         if std.meta.attr_bool(sig.params[i].attrs, "secret")? {
             parts.push(std.meta.str_lit(mut b, "\"<secret>\""))
-            secrets.push(std.meta.str_lit(mut b, sig.params[i].name))
+            marked.push(std.meta.str_lit(mut b, sig.params[i].name))
+            // Only a text can be found again elsewhere in the recording.
+            if std.meta.ty_node(s, sig.params[i].ty) is .Str { secrets.push(std.meta.copy_expr(mut b, p)) }
             continue
         }
-        let p = std.meta.param(mut b, i.to_u32())
+        secrets_in(mut b, s, sig.name, sig.params[i].ty, p, mut secrets)?
         parts.push(quote { std.json.encode($p) })
     }
     let names: Vec<std.meta.Expr> = [std.meta.str_lit(mut b, p.name) for p in sig.params]
     let service = std.meta.str_lit(mut b, std.meta.def_info(s, s.target).path)
     let op = std.meta.str_lit(mut b, sig.name)
-    quote { internal.ask($service, $op, [..$names], [..$parts], [..$secrets]) }
+    quote { internal.ask($service, $op, [..$names], [..$parts], [..$marked], [..$secrets]) }
 }
 
 /// The operation's full name, for messages.
@@ -152,7 +229,9 @@ priv fn record_op(mut b: std.meta.Builder, s: std.meta.Schema, sig: std.meta.FnS
         quote { $ran; internal.end_unit($sent) }
     } else {
         let got = std.meta.local(mut b, "got")
-        let rest = quote { internal.end<$(sig.return_type)>($sent, "", $got); $got }
+        let secrets: Vec<std.meta.Expr> = []
+        secrets_in(mut b, s, sig.name, sig.return_type, got, mut secrets)?
+        let rest = quote { internal.end<$(sig.return_type)>($sent, "", $got, [..$secrets]); $got }
         std.meta.let_expr(mut b, "got", sig.return_type, ran, rest)
     }
     if sig.fails.len() == 0 { return kept }
@@ -176,7 +255,7 @@ priv fn catch_arms(mut b: std.meta.Builder, s: std.meta.Schema, sig: std.meta.Fn
                 let pat = std.meta.push_pat(mut b, .Struct { ty: error, fields: field_pats(mut b, fields) })
                 let inits = field_inits(mut b, fields)
                 let value = std.meta.push_expr(mut b, .StructInit { ty: error, type_args: [], fields: inits })
-                arms.push(failure_arm(mut b, s, sig, error, pat, value))
+                arms.push(failure_arm(mut b, s, sig, error, pat, value)?)
             }
             .Enum { variants, .. } => {
                 for v in variants {
@@ -187,7 +266,7 @@ priv fn catch_arms(mut b: std.meta.Builder, s: std.meta.Schema, sig: std.meta.Fn
                     } else {
                         std.meta.push_expr(mut b, .EnumInit { ty: error, type_args: [], variant: v.name.clone(), fields: inits })
                     }
-                    arms.push(failure_arm(mut b, s, sig, error, pat, value))
+                    arms.push(failure_arm(mut b, s, sig, error, pat, value)?)
                 }
             }
             _ => fail refuse(sig.name, "it can't see inside the error `${std.meta.def_info(s, error).path}`"),
@@ -195,7 +274,7 @@ priv fn catch_arms(mut b: std.meta.Builder, s: std.meta.Schema, sig: std.meta.Fn
     }
     let pat = std.meta.bind_pat(mut b, "whole")
     let value = std.meta.local(mut b, "whole")
-    arms.push(failure_arm(mut b, s, sig, sig.fails[last], pat, value))
+    arms.push(failure_arm(mut b, s, sig, sig.fails[last], pat, value)?)
     arms
 }
 
@@ -230,12 +309,14 @@ priv fn failure_arm(
     error: std.meta.Def,
     pat: std.meta.Pat,
     value: std.meta.Expr,
-) -> std.meta.MatchArm {
+) -> std.meta.MatchArm fails { std.meta.Refused } {
     let path = std.meta.str_lit(mut b, std.meta.def_info(s, error).path)
     let sent = std.meta.local(mut b, "sent")
     let ty = std.meta.named_ty(mut b, error)
     let problem = std.meta.local(mut b, "problem")
-    let rest = quote { internal.end<$ty>($sent, $path, $problem); fail $problem }
+    let secrets: Vec<std.meta.Expr> = []
+    secrets_of(mut b, s, sig.name, error, problem, mut secrets)?
+    let rest = quote { internal.end<$ty>($sent, $path, $problem, [..$secrets]); fail $problem }
     let body = std.meta.let_expr(mut b, "problem", ty, value, rest)
     std.meta.arm(mut b, pat, body)
 }
