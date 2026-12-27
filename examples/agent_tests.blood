@@ -19,12 +19,3 @@ test "agent: replays offline from a file" {
         }
     }
 }
-
-test "agent: missing calls are counted" {
-    let tape = record_agent()
-    provide { replay.Tape.Memory(tape), Model.Replay, Tools.Replay } {
-        let first: Vec<Message> = [Message { role: "user", text: "weather?" }]
-        assert Model.complete(first, 0.2)? == Reply.UseTool { name: "weather", input: "Rome \"IT\"\n" }
-        assert replay.Tape.left() == 4
-    }
-}

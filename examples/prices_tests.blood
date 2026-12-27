@@ -12,3 +12,16 @@ test "prices: records then replays" {
         assert replay.Tape.left() == 0
     }
 }
+
+test "prices: a failure in the test body is not hidden by missing calls" {
+    let calls: Vec<replay.Call> = [
+        replay.Call { op: "price", args: "[\"pad\"]", ok: false, error: "examples.Missing", out: "{}" },
+        replay.Call { op: "price", args: "[\"pen\"]", ok: true, error: "", out: "12" },
+    ]
+    let got = try {
+        provide { replay.Tape.Memory(calls), Prices.Replay } { Prices.price("pad")? }
+    } catch {
+        Missing {} => 99
+    }
+    assert got == 99
+}

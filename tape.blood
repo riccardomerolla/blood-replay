@@ -4,7 +4,9 @@ namespace replay
 @derive(Eq, Show, std.Json)
 pub struct Call { pub op: str, pub args: str, pub ok: bool, pub error: str, pub out: str }
 
-pub struct TapeState { pub calls: Vec<Call>, pub at: u64 }
+/// `expected` is how many calls the tape started with; `failed` is set when the block under test
+/// ends with an error of its own.
+pub struct TapeState { pub calls: Vec<Call>, pub at: u64, pub expected: u64, pub failed: bool }
 
 pub service Tape {
     fn append(move call: Call)
@@ -14,7 +16,7 @@ pub service Tape {
 }
 
 priv fn tape_open(seed: Vec<Call>) -> std.sync.Shared<std.sync.Mutex<TapeState>> {
-    std.sync.Shared.new_mutex<TapeState>(TapeState { calls: seed.clone(), at: 0 })
+    std.sync.Shared.new_mutex<TapeState>(TapeState { calls: seed.clone(), at: 0, expected: seed.len(), failed: false })
 }
 
 /// Ends the test at once, so code under test cannot catch a mismatch and carry on.
@@ -42,16 +44,35 @@ priv fn tape_next(state: std.sync.Shared<std.sync.Mutex<TapeState>>, op: str, ar
     }
 }
 
-/// An in-memory tape that starts with the calls in `seed`.
+priv fn tape_failed(state: std.sync.Shared<std.sync.Mutex<TapeState>>) {
+    std.sync.Shared.with_mutex<TapeState, ()>(state) { mut st => st.failed = true }
+}
+
+/// Ends the test if calls are left, unless it is already failing for another reason.
+priv fn tape_finish(state: std.sync.Shared<std.sync.Mutex<TapeState>>) {
+    let problem: str = std.sync.Shared.with_mutex<TapeState, str>(state) { mut st =>
+        if st.failed || st.at >= st.expected { "" } else {
+            let left = st.expected - st.at
+            let what = if left == 1 { "1 recorded call was" } else { "$left recorded calls were" }
+            "replay: $what never made, starting with call ${st.at + 1} to ${st.calls[st.at].op}"
+        }
+    }
+    if !problem.is_empty() { stop(problem) }
+}
+
+/// An in-memory tape that starts with the calls in `seed`. When its `provide` block ends, every
+/// call in `seed` must have been made. Calls saved while recording are not checked.
 pub layer Tape.Memory(seed: Vec<Call>): Tape {
     let state: std.sync.Shared<std.sync.Mutex<TapeState>> = tape_open(seed)
+    defer tape_finish(state)
+    errdefer tape_failed(state)
     fn append(move call: Call) {
         std.sync.Shared.with_mutex<TapeState, ()>(state) { mut st => st.calls.push(call.clone()) }
     }
     fn next(op: str, args: str) -> Call { tape_next(state, op, args) }
     fn calls() -> Vec<Call> { std.sync.Shared.with_mutex<TapeState, Vec<Call>>(state) { mut st => st.calls.clone() } }
     fn left() -> u64 {
-        std.sync.Shared.with_mutex<TapeState, u64>(state) { mut st => if st.at > st.calls.len() { 0 } else { st.calls.len() - st.at } }
+        std.sync.Shared.with_mutex<TapeState, u64>(state) { mut st => if st.at > st.expected { 0 } else { st.expected - st.at } }
     }
 }
 

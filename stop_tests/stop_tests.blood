@@ -53,3 +53,24 @@ test "agent: an extra call stops the test" {
         })?
     }
 }
+
+test "agent: missing calls stop the test" {
+    let tape = record_agent()
+    provide { std.os.Libc, std.test.TrapChild } {
+        assert_stops("replay: 4 recorded calls were never made, starting with call 2 to run", || {
+            provide { replay.Tape.Memory(tape), examples.Model.Replay, examples.Tools.Replay } {
+                let first: Vec<examples.Message> = [examples.Message { role: "user", text: "weather?" }]
+                let _ = try examples.Model.complete(first, 0.2)
+            }
+        })?
+    }
+}
+
+test "prices: one missing call stops the test" {
+    let tape = record_total()
+    provide { std.os.Libc, std.test.TrapChild } {
+        assert_stops("replay: 1 recorded call was never made, starting with call 2 to price", || {
+            provide { replay.Tape.Memory(tape), examples.Prices.Replay } { let _ = examples.Prices.price("pen") ?? 0 }
+        })?
+    }
+}

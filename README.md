@@ -40,7 +40,6 @@ test "replays a recording" {
     provide { replay.Tape.Memory(calls), Prices.Replay } {
         assert (Prices.price("pen") ?? 0) == 12
         assert (Prices.price("pad") ?? 0) == 0
-        assert replay.Tape.left() == 0
     }
 }
 ```
@@ -58,7 +57,14 @@ even when the code under test handles the service's errors:
 replay: call 2 to price does not match the recorded call to price
 ```
 
-An extra call ends the test too. Missing calls do not: check `replay.Tape.left() == 0` yourself.
+An extra call ends the test too. So does a missing one, when the tape's `provide` block ends:
+
+```text
+replay: 1 recorded call was never made, starting with call 2 to price
+```
+
+If the block fails with an error of its own, you see that error instead. `replay.Tape.left()` tells
+you how many recorded calls are still to come.
 
 ## Limits
 
