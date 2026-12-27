@@ -1,4 +1,4 @@
-namespace spike
+namespace replay
 
 @derive(Copy, Eq, Show, std.Json)
 pub struct Missing {}

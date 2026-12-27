@@ -1,5 +1,5 @@
 /// `@derive(Replay)` on a service writes `S.Record` and `S.Replay`.
-namespace spike
+namespace replay
 
 @deriver(
     derive_replay,
@@ -23,8 +23,8 @@ priv fn plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused
     }
     let b = std.meta.builder(s)
     let target = std.meta.named_ty(mut b, s.target)
-    let tape = std.meta.named_ty(mut b, std.meta.declared_use(s, "spike.Tape")?)
-    let call_ty = std.meta.named_ty(mut b, std.meta.declared_use(s, "spike.Call")?)
+    let tape = std.meta.named_ty(mut b, std.meta.declared_use(s, "replay.Tape")?)
+    let call_ty = std.meta.named_ty(mut b, std.meta.declared_use(s, "replay.Call")?)
     let record: Vec<std.meta.ImplFn> = []
     let replay: Vec<std.meta.ImplFn> = []
     for op in ops {

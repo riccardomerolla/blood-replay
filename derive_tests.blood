@@ -1,4 +1,4 @@
-namespace spike
+namespace replay
 
 test "derived: records then replays" {
     let none: Vec<Call> = []

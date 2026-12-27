@@ -1,4 +1,4 @@
-namespace spike
+namespace replay
 
 pub layer Prices.HandRecord: Prices needs { Prices, Tape } {
     fn price(code: str) -> u32 fails { Missing } {

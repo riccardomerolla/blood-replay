@@ -1,5 +1,5 @@
 /// Records calls to a service and replays them in order.
-namespace spike
+namespace replay
 
 @derive(Eq, Show, std.Json)
 pub struct Call { pub op: str, pub args: str, pub ok: bool, pub error: str, pub out: str }

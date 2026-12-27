@@ -1,5 +1,5 @@
 /// A model service and a tool service, the shapes an agent run uses.
-namespace spike
+namespace replay
 
 @derive(Eq, Show, std.Json)
 pub struct Message { pub role: str, pub text: str }
