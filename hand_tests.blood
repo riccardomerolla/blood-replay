@@ -1,0 +1,25 @@
+namespace spike
+
+test "hand: records then replays" {
+    let none: Vec<Call> = []
+    let tape: Vec<Call> = provide { Tape.Memory(none), Prices.Sample, Prices.HandRecord } {
+        assert total("pad") == 12
+        Tape.calls()
+    }
+    assert tape.len() == 2
+    provide { Tape.Memory(tape), Prices.HandReplay } {
+        assert total("pad") == 12
+        assert Tape.left() == 0
+    }
+}
+
+test "hand: MUST FAIL wrong second code" {
+    let none: Vec<Call> = []
+    let tape: Vec<Call> = provide { Tape.Memory(none), Prices.Sample, Prices.HandRecord } {
+        assert total("pad") == 12
+        Tape.calls()
+    }
+    provide { Tape.Memory(tape), Prices.HandReplay } {
+        assert total("bag") == 12
+    }
+}

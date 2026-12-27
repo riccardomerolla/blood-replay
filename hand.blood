@@ -1,0 +1,25 @@
+namespace spike
+
+pub layer Prices.HandRecord: Prices needs { Prices, Tape } {
+    fn price(code: str) -> u32 fails { Missing } {
+        let args = std.json.encode(code)
+        try {
+            let v = Prices.price(code)?
+            Tape.append(Call { op: "price", args, ok: true, error: "", out: std.json.encode(v) })
+            v
+        } catch {
+            e => {
+                Tape.append(Call { op: "price", args, ok: false, error: "Missing", out: std.json.encode(e) })
+                fail e
+            }
+        }
+    }
+}
+
+pub layer Prices.HandReplay: Prices needs { Tape } {
+    fn price(code: str) -> u32 fails { Missing } {
+        let call = Tape.next("price", std.json.encode(code))
+        if call.ok { return must<u32>("price", call.out) }
+        fail must<Missing>("price", call.out)
+    }
+}

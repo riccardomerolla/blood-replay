@@ -1,0 +1,58 @@
+/// A model service and a tool service, the shapes an agent run uses.
+namespace spike
+
+@derive(Eq, Show, std.Json)
+pub struct Message { pub role: str, pub text: str }
+
+@derive(Eq, Show, std.Json)
+pub enum Reply { Say(str), UseTool { name: str, input: str } }
+
+@derive(Eq, Show, std.Json)
+pub enum ModelError { RateLimited { retry_ms: u64 }, Refused(str), Down }
+
+@derive(Replay)
+pub service Model {
+    fn complete(history: Vec<Message>, temperature: f64) -> Reply fails { ModelError }
+}
+
+@derive(Replay)
+pub service Tools {
+    fn run(move name: str, input: str) -> Option<str>
+    fn log(line: str)
+}
+
+pub layer Model.Fake: Model {
+    fn complete(history: Vec<Message>, temperature: f64) -> Reply fails { ModelError } {
+        let _ = temperature
+        if history.len() == 1 { return .UseTool { name: "weather", input: "Rome \"IT\"\n" } }
+        if history.len() == 2 { return .Say("done: ${history[1].text}") }
+        fail .RateLimited { retry_ms: 250 }
+    }
+}
+
+pub layer Tools.Fake: Tools {
+    fn run(move name: str, input: str) -> Option<str> { if name == "weather" { .Some("sunny in $input") } else { .None } }
+    fn log(line: str) { let _ = line }
+}
+
+pub fn agent(question: str) -> str needs { Model, Tools } {
+    let history: Vec<Message> = [Message { role: "user", text: question.clone() }]
+    for _ in 0..4 {
+        let reply = Model.complete(history, 0.2) catch {
+            ModelError.RateLimited { retry_ms } => return "wait $retry_ms",
+            ModelError.Refused(why) => return why,
+            ModelError.Down => return "down",
+        }
+        match move reply {
+            .Say(text) => {
+                Tools.log(text)
+                history.push(Message { role: "assistant", text })
+            }
+            .UseTool { name, input } => {
+                let out = Tools.run(move name, input) ?? "none"
+                history.push(Message { role: "tool", text: out })
+            }
+        }
+    }
+    "gave up"
+}

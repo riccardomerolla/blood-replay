@@ -1,0 +1,106 @@
+/// `@derive(Replay)` on a service writes `S.Record` and `S.Replay`.
+namespace spike
+
+@deriver(
+    derive_replay,
+    outputs: ["layer {T}.Record", "layer {T}.Replay"],
+    uses: [Tape, Call, args_text, save, recall, must, stop, std.Json, std.json.encode, std.Vec],
+)
+pub trait Replay {}
+
+pub fn derive_replay(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { plan(s)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}
+
+priv fn refuse(op: str, why: str) -> std.meta.Refused {
+    std.meta.Refused { field: op.clone(), reason: "Replay cannot record `$op`: $why" }
+}
+
+priv fn plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let .Service { ops, .. } = info.shape else {
+        fail std.meta.Refused { field: "", reason: "Replay derives only on a service" }
+    }
+    let b = std.meta.builder(s)
+    let target = std.meta.named_ty(mut b, s.target)
+    let tape = std.meta.named_ty(mut b, std.meta.declared_use(s, "spike.Tape")?)
+    let call_ty = std.meta.named_ty(mut b, std.meta.declared_use(s, "spike.Call")?)
+    let record: Vec<std.meta.ImplFn> = []
+    let replay: Vec<std.meta.ImplFn> = []
+    for op in ops {
+        check_op(s, op)?
+        record.push(.{ name: op.sig.name.clone(), overflow: .Default, body: record_op(mut b, s, op.sig) })
+        replay.push(.{ name: op.sig.name.clone(), overflow: .Default, body: replay_op(mut b, s, call_ty, op.sig) })
+    }
+    std.meta.items(b, [
+        .Layer { name: "${info.name}.Record", params: [], needs: [target, tape], ops: record },
+        .Layer { name: "${info.name}.Replay", params: [], needs: [tape], ops: replay },
+    ])
+}
+
+priv fn check_op(s: std.meta.Schema, op: std.meta.OpSig) fails { std.meta.Refused } {
+    let name = op.sig.name
+    for p in op.sig.params {
+        if p.convention is .Inout { fail refuse(name, "parameter `${p.name}` is `mut`") }
+    }
+    if std.meta.ty_node(s, op.sig.return_type) is .View { .. } { fail refuse(name, "it returns a view") }
+    if op.sig.fails.len() > 1 { fail refuse(name, "it can fail with more than one type") }
+}
+
+priv fn is_unit(s: std.meta.Schema, t: std.meta.Ty) -> bool { std.meta.ty_node(s, t) is .Unit }
+
+/// The arguments as one JSON array.
+priv fn args_expr(mut b: std.meta.Builder, sig: std.meta.FnSig) -> std.meta.Expr {
+    let parts: Vec<std.meta.Expr> = []
+    for i in 0..sig.params.len() {
+        let p = std.meta.param(mut b, i.to_u32())
+        parts.push(quote { std.json.encode($p) })
+    }
+    quote { args_text([..$parts]) }
+}
+
+priv fn record_op(mut b: std.meta.Builder, s: std.meta.Schema, sig: std.meta.FnSig) -> std.meta.Expr {
+    let args = args_expr(mut b, sig)
+    let pass: Vec<std.meta.CallArg> = []
+    for i in 0..sig.params.len() {
+        let value = std.meta.param(mut b, i.to_u32())
+        pass.push(.{ convention: sig.params[i].convention, value })
+    }
+    let name = std.meta.str_lit(mut b, sig.name)
+    let call = quote { $(s.target).$(sig.name)(..$pass) }
+    let ran = if sig.fails.len() > 0 { quote { $call? } } else { call }
+    let sent = std.meta.local(mut b, "sent")
+    let kept = if is_unit(s, sig.return_type) {
+        quote { $ran; save($name, $sent, true, "", "null") }
+    } else {
+        quote {
+            let value: $(sig.return_type) = $ran;
+            save($name, $sent, true, "", std.json.encode(value));
+            value
+        }
+    }
+    let body = if sig.fails.len() == 0 { kept } else {
+        let error = std.meta.str_lit(mut b, std.meta.def_info(s, sig.fails[0]).path)
+        quote {
+            try { $kept } catch {
+                problem => { save($name, $sent, false, $error, std.json.encode(problem)); fail problem }
+            }
+        }
+    }
+    let text_ty = std.meta.push_ty(mut b, .Str)
+    std.meta.let_expr(mut b, "sent", text_ty, args, body)
+}
+
+priv fn replay_op(mut b: std.meta.Builder, s: std.meta.Schema, call_ty: std.meta.Ty, sig: std.meta.FnSig) -> std.meta.Expr {
+    let args = args_expr(mut b, sig)
+    let name = std.meta.str_lit(mut b, sig.name)
+    let call = std.meta.local(mut b, "call")
+    let answer = if is_unit(s, sig.return_type) { std.meta.unit(mut b) } else {
+        quote { must<$(sig.return_type)>($name, $call.out) }
+    }
+    let body = if sig.fails.len() == 0 { answer } else {
+        let error = std.meta.named_ty(mut b, sig.fails[0])
+        quote { if $call.ok { $answer } else { fail must<$error>($name, $call.out) } }
+    }
+    std.meta.let_expr(mut b, "call", call_ty, quote { recall($name, $args) }, body)
+}

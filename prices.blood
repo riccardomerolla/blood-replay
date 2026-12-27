@@ -1,0 +1,21 @@
+namespace spike
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Missing {}
+
+@derive(Replay)
+pub service Prices {
+    fn price(code: str) -> u32 fails { Missing }
+}
+
+pub layer Prices.Sample: Prices {
+    fn price(code: str) -> u32 fails { Missing } {
+        if code == "pen" { return 12 }
+        fail Missing {}
+    }
+}
+
+pub fn total(second: str) -> u32 needs { Prices } {
+    let first = Prices.price("pen") ?? 0
+    first + (Prices.price(second) ?? 0)
+}

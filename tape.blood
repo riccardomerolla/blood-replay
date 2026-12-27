@@ -1,0 +1,75 @@
+/// Records calls to a service and replays them in order.
+namespace spike
+
+@derive(Eq, Show, std.Json)
+pub struct Call { pub op: str, pub args: str, pub ok: bool, pub error: str, pub out: str }
+
+pub struct TapeState { pub calls: Vec<Call>, pub at: u64 }
+
+pub service Tape {
+    fn append(move call: Call)
+    fn next(op: str, args: str) -> Call
+    fn calls() -> Vec<Call>
+    fn left() -> u64
+}
+
+priv fn tape_open(seed: Vec<Call>) -> std.sync.Shared<std.sync.Mutex<TapeState>> {
+    std.sync.Shared.new_mutex<TapeState>(TapeState { calls: seed.clone(), at: 0 })
+}
+
+/// Ends the test at once, so code under test cannot catch a mismatch and carry on.
+priv fn stop(message: str) {
+    provide { std.test.RecordAsserts } { std.test.fail_msg(message) }
+}
+
+priv fn tape_next(state: std.sync.Shared<std.sync.Mutex<TapeState>>, op: str, args: str) -> Call {
+    let at: u64 = std.sync.Shared.with_mutex<TapeState, u64>(state) { mut st => 
+        st.at += 1
+        st.at
+    }
+    let found: Option<Call> = std.sync.Shared.with_mutex<TapeState, Option<Call>>(state) { mut st => st.calls.get_cloned(at - 1) }
+    match move found {
+        .Some(call) => {
+            if call.op != op || call.args != args {
+                stop("replay: call $at to $op does not match the recorded call to ${call.op}")
+            }
+            call
+        }
+        .None => {
+            stop("replay: call $at to $op is extra, the recording has ended")
+            Call { op: "", args: "", ok: false, error: "", out: "" }
+        }
+    }
+}
+
+/// An in-memory tape that starts with the calls in `seed`.
+pub layer Tape.Memory(seed: Vec<Call>): Tape {
+    let state: std.sync.Shared<std.sync.Mutex<TapeState>> = tape_open(seed)
+    fn append(move call: Call) {
+        std.sync.Shared.with_mutex<TapeState, ()>(state) { mut st => st.calls.push(call.clone()) }
+    }
+    fn next(op: str, args: str) -> Call { tape_next(state, op, args) }
+    fn calls() -> Vec<Call> { std.sync.Shared.with_mutex<TapeState, Vec<Call>>(state) { mut st => st.calls.clone() } }
+    fn left() -> u64 {
+        std.sync.Shared.with_mutex<TapeState, u64>(state) { mut st => if st.at > st.calls.len() { 0 } else { st.calls.len() - st.at } }
+    }
+}
+
+/// Decodes a recorded value. A damaged recording ends the test.
+pub fn must<T: std.Json>(op: str, text: str) -> T {
+    loop {
+        match try std.json.decode<T>(text) {
+            .Ok(value) => return value,
+            .Err(_) => stop("replay: the value recorded for $op does not decode"),
+        }
+    }
+}
+
+/// Joins the JSON of each argument into one JSON array.
+pub fn args_text(parts: Vec<str>) -> str { "[${std.text.join(parts, ",")}]" }
+
+pub fn save(op: str, args: str, ok: bool, error: str, move out: str) needs { Tape } {
+    Tape.append(Call { op: op.clone(), args: args.clone(), ok, error: error.clone(), out: move out })
+}
+
+pub fn recall(op: str, args: str) -> Call needs { Tape } { Tape.next(op, args) }
