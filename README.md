@@ -8,7 +8,7 @@ Early and experimental. The recording format can change before 1.0: see the
 
 | replay | Blood |
 |---|---|
-| 0.3.0 (not released yet) | 0.0.25 |
+| 0.3.0 | 0.0.25 |
 | 0.2.0 | 0.0.25 |
 | 0.1.0 | 0.0.25 |
 
@@ -18,11 +18,8 @@ work. A weekly job runs the same checks on the newest Blood release, as an early
 ## Install
 
 ```sh
-blood pkg add github:riccardomerolla/blood-replay@v0.2.0 --name replay
+blood pkg add github:riccardomerolla/blood-replay@v0.3.0 --name replay
 ```
-
-That installs 0.2.0, the latest release. This page describes 0.3.0, which is on the `next-0.3`
-branch and not released yet. For 0.2.0, read the README at the `v0.2.0` tag.
 
 ## Use
 
