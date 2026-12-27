@@ -8,6 +8,7 @@ Early and experimental. The recording format can change before 1.0: see the
 
 | replay | Blood |
 |---|---|
+| 0.3.1 | 0.0.25 |
 | 0.3.0 | 0.0.25 |
 | 0.2.0 | 0.0.25 |
 | 0.1.0 | 0.0.25 |
@@ -18,7 +19,7 @@ work. A weekly job runs the same checks on the newest Blood release, as an early
 ## Install
 
 ```sh
-blood pkg add github:riccardomerolla/blood-replay@v0.3.0 --name replay --caps=Fs --caps=Env
+blood pkg add github:riccardomerolla/blood-replay@v0.3.1 --name replay --caps=Fs --caps=Env
 ```
 
 The two grants let the library read and write recordings (`Fs`) and read `REPLAY` (`Env`). Without

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1
+
+Tested with Blood 0.0.25. No change to the library.
+
+- Fixed: the install command in the README lacked `--caps=Fs --caps=Env`. Without those grants, Blood
+  refuses tests that use 0.3.0, because the library reads and writes recordings and reads `REPLAY`.
+
 ## 0.3.0
 
 Tested with Blood 0.0.25.
@@ -21,7 +28,6 @@ After, for both recording and replaying:
 provide { Prices.Live, replay.Tape.File("recordings/prices.json", replay.mode()), Prices.Taped } { .. }
 ```
 
-- Install with `--caps=Fs --caps=Env`: the library now reads and writes files, and reads `REPLAY`.
 - New: `replay.Tape.File(path, mode)` reads and writes the recording. `REPLAY=record blood test`
   records; without it, tests replay and never call the real service.
 - New: `S.Taped` records or replays, as the tape says. `S.Replay` stays, and needs only the tape.
