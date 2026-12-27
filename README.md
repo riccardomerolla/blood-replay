@@ -52,6 +52,18 @@ when a recorded error is not one the operation can fail with.
 recording to a file: see `examples/agent_tests.blood`, which records a model and a tool service on
 one tape.
 
+## A real HTTP call
+
+`releases/` records one HTTPS request to GitHub's API and replays it offline. It shows three things
+worth copying:
+
+- **Wrap the client in a small service of your own.** `http.Client` belongs to another package, so you
+  can't derive on it.
+- **Return only the fields you use.** Everything else in the response stays out of the recording.
+- **Turn the client's error into a small type.** `http.ClientError` can't be saved as JSON.
+
+`blood run releases.main` records again. The tests never use the network.
+
 ## When calls differ
 
 Calls must arrive in the recorded order with the same arguments. If not, the test ends at once,
@@ -117,7 +129,8 @@ refusals/check.sh   # mistakes that must not compile
 ```
 
 The library is `tape.blood` and `derive.blood`. `stop_tests` is a separate package because it
-starts child processes, which needs C access; the library doesn't.
+starts child processes, which needs C access, and `releases` because it needs the HTTP client. The
+library needs neither. The first `blood test` here downloads Blood's HTTP package.
 
 ## Licence
 

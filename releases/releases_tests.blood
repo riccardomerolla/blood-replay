@@ -1,0 +1,29 @@
+namespace releases
+
+const ANSWER: str = r#"{"tag_name": "v1.2.3", "published_at": "2026-01-02T03:04:05Z", "prerelease": false, "body": "long notes"}"#
+
+test "a successful answer and a 404 are recorded and replayed" {
+    let none: Vec<replay.Call> = []
+    let calls = provide { http.Client.Stub(.empty()), replay.Tape.Memory(none), GitHub.Live, GitHub.Record } {
+        http.ClientStubCtrl.on_get("/repos/ada/engine/releases/latest", 200, ANSWER)
+        http.ClientStubCtrl.on_get("/repos/ada/empty/releases/latest", 404, "{}")
+        assert headline("ada/engine") == "v1.2.3, released 2026-01-02"
+        assert headline("ada/empty") == "no releases yet"
+        replay.Tape.calls()
+    }
+    assert !std.json.encode(calls).contains("long notes")
+    provide { replay.Tape.Memory(calls), GitHub.Replay } {
+        assert headline("ada/engine") == "v1.2.3, released 2026-01-02"
+        assert headline("ada/empty") == "no releases yet"
+    }
+}
+
+test "GitHub's real answer replays offline" {
+    provide { std.sys.Host } {
+        let calls: Vec<replay.Call> = std.json.decode<Vec<replay.Call>>(std.sys.Fs.read_text(RECORDING)?)?
+        provide { replay.Tape.Memory(calls), GitHub.Replay } {
+            // Update this line after recording again.
+            assert headline(REPO) == "v0.0.25, released 2026-12-27"
+        }
+    }
+}

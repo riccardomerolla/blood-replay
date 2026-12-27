@@ -1,0 +1,9 @@
+[
+  {
+    "op": "latest",
+    "args": "[\"anomalyco/blood\"]",
+    "ok": true,
+    "error": "",
+    "out": "{\"tag_name\":\"v0.0.25\",\"published_at\":\"2026-12-27T06:47:00Z\",\"prerelease\":false}"
+  }
+]
