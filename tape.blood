@@ -94,3 +94,8 @@ pub fn save(op: str, args: str, ok: bool, error: str, move out: str) needs { Tap
 }
 
 pub fn recall(op: str, args: str) -> Call needs { Tape } { Tape.next(op, args) }
+
+/// Ends the test when a recorded failure is not one the operation can have now.
+pub fn check_error(op: str, recorded: str, known: str) {
+    if recorded != known { stop("replay: $op was recorded failing with $recorded, which it can no longer fail with") }
+}

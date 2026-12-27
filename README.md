@@ -44,7 +44,11 @@ test "replays a recording" {
 }
 ```
 
-Typed failures are recorded and replayed too. `replay.Call` derives `std.Json`, so you can save a
+Typed failures are recorded and replayed too, including operations that can fail with several error
+types: see `examples/orders.blood`. If you rename an error type, record again: replay ends the test
+when a recorded error is not one the operation can fail with.
+
+`replay.Call` derives `std.Json`, so you can save a
 recording to a file: see `examples/agent_tests.blood`, which records a model and a tool service on
 one tape.
 
@@ -89,8 +93,7 @@ a compile error.
   you haven't marked. A secret that the service sends back is recorded. Check a recording before you
   commit it.
 - Results, errors and arguments that aren't secret must derive `std.Json`.
-- An operation can fail with one error type at most, and cannot take `mut` parameters or return a
-  view.
+- An operation cannot take `mut` parameters or return a view.
 - You can't derive on a service you don't own, such as `std.sys.Clock`. Wrap it in a small service
   of your own.
 - Tests that replay need the native engine, so property tests that draw from `std.Tape` won't work.
@@ -101,6 +104,7 @@ a compile error.
 ```sh
 blood test
 blood check && blood lint
+refusals/check.sh   # mistakes that must not compile
 ```
 
 The library is `tape.blood` and `derive.blood`. `stop_tests` is a separate package because it

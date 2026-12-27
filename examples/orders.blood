@@ -1,0 +1,32 @@
+/// A service whose operation can fail in several ways.
+namespace examples
+
+@derive(Eq, Show, std.Json)
+pub struct SoldOut { pub item: str, pub left: u32 }
+
+@derive(Eq, Show, std.Json)
+pub enum PayError { Declined, Limit(u32), Bank { name: str, code: i32 } }
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Closed {}
+
+@derive(replay.Replay)
+pub service Orders {
+    fn place(item: str) -> u32 fails { SoldOut, PayError, Closed }
+    fn cancel(id: u32) fails { Closed, PayError }
+}
+
+pub layer Orders.Sample: Orders {
+    fn place(item: str) -> u32 fails { SoldOut, PayError, Closed } {
+        if item == "pen" { return 7 }
+        if item == "pad" { fail SoldOut { item: item.clone(), left: 2 } }
+        if item == "cup" { fail PayError.Declined }
+        if item == "bag" { fail PayError.Limit(50) }
+        if item == "hat" { fail PayError.Bank { name: "First \"One\"", code: -3 } }
+        fail Closed {}
+    }
+    fn cancel(id: u32) fails { Closed, PayError } {
+        if id == 1 { fail Closed {} }
+        if id == 2 { fail PayError.Limit(9) }
+    }
+}

@@ -1,0 +1,5 @@
+// want: Replay cannot record `go`: parameter `out` is `mut`
+namespace demo
+
+@derive(replay.Replay)
+pub service S { fn go(mut out: str) }

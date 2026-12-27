@@ -11,7 +11,7 @@ pub struct ReplayAttrs { pub secret: bool = false }
     derive_replay,
     attrs: ReplayAttrs,
     outputs: ["layer {T}.Record", "layer {T}.Replay"],
-    uses: [Tape, Call, args_text, save, recall, must, stop, std.Json, std.json.encode, std.Vec],
+    uses: [Tape, Call, args_text, save, recall, must, stop, check_error, std.Json, std.json.encode, std.Vec],
 )
 pub trait Replay {}
 
@@ -87,7 +87,6 @@ priv fn check_op(s: std.meta.Schema, op: std.meta.OpSig) fails { std.meta.Refuse
         if p.convention is .Inout { fail refuse(name, "parameter `${p.name}` is `mut`") }
     }
     if std.meta.ty_node(s, op.sig.return_type) is .View { .. } { fail refuse(name, "it returns a view") }
-    if op.sig.fails.len() > 1 { fail refuse(name, "it can fail with more than one type") }
 }
 
 priv fn is_unit(s: std.meta.Schema, t: std.meta.Ty) -> bool { std.meta.ty_node(s, t) is .Unit }
@@ -127,15 +126,94 @@ priv fn record_op(mut b: std.meta.Builder, s: std.meta.Schema, sig: std.meta.FnS
         }
     }
     let body = if sig.fails.len() == 0 { kept } else {
-        let error = std.meta.str_lit(mut b, std.meta.def_info(s, sig.fails[0]).path)
-        quote {
-            try { $kept } catch {
-                problem => { save($name, $sent, false, $error, std.json.encode(problem)); fail problem }
-            }
-        }
+        let arms = catch_arms(mut b, s, sig)?
+        std.meta.push_expr(mut b, .Try { body: kept, arms, pass_on: false })
     }
     let text_ty = std.meta.push_ty(mut b, .Str)
     std.meta.let_expr(mut b, "sent", text_ty, args, body)
+}
+
+/// One arm for each way the call can fail: save the failure, then fail with it again.
+///
+/// Only a last arm can catch a whole error, and only when one type is left. The others are taken
+/// apart and rebuilt. A type with private fields can't be rebuilt here, so it goes last.
+priv fn catch_arms(mut b: std.meta.Builder, s: std.meta.Schema, sig: std.meta.FnSig) -> Vec<std.meta.MatchArm> fails { std.meta.Refused } {
+    let last = sig.fails.len() - 1
+    for i in 0..sig.fails.len() { if has_private(std.meta.def_info(s, sig.fails[i])) { last = i } }
+    let arms: Vec<std.meta.MatchArm> = []
+    for i in 0..sig.fails.len() {
+        if i == last { continue }
+        let error = sig.fails[i]
+        match std.meta.def_info(s, error).shape {
+            .Struct { fields, .. } => {
+                let pat = std.meta.push_pat(mut b, .Struct { ty: error, fields: field_pats(mut b, fields) })
+                let inits = field_inits(mut b, fields)
+                let value = std.meta.push_expr(mut b, .StructInit { ty: error, type_args: [], fields: inits })
+                arms.push(failure_arm(mut b, s, sig, error, pat, value))
+            }
+            .Enum { variants, .. } => {
+                for v in variants {
+                    let pat = std.meta.variant_bind_pat(mut b, error, v.name, "e_", v.fields)
+                    let inits = field_inits(mut b, v.fields)
+                    let value = if v.positional {
+                        std.meta.positional_variant(mut b, error, v.name, inits)
+                    } else {
+                        std.meta.push_expr(mut b, .EnumInit { ty: error, type_args: [], variant: v.name.clone(), fields: inits })
+                    }
+                    arms.push(failure_arm(mut b, s, sig, error, pat, value))
+                }
+            }
+            _ => fail refuse(sig.name, "it can't see inside the error `${std.meta.def_info(s, error).path}`"),
+        }
+    }
+    let pat = std.meta.bind_pat(mut b, "whole")
+    let value = std.meta.local(mut b, "whole")
+    arms.push(failure_arm(mut b, s, sig, sig.fails[last], pat, value))
+    arms
+}
+
+priv fn has_private(info: std.meta.DefInfo) -> bool {
+    let .Struct { fields, .. } = info.shape else { return false }
+    for f in fields { if f.private { return true } }
+    false
+}
+
+priv fn field_pats(mut b: std.meta.Builder, fields: Vec<std.meta.Field>) -> Vec<std.meta.PatField> {
+    let out: Vec<std.meta.PatField> = []
+    for f in fields {
+        let pat = std.meta.bind_pat(mut b, "e_${f.name}")
+        out.push(.{ name: f.name.clone(), pat })
+    }
+    out
+}
+
+priv fn field_inits(mut b: std.meta.Builder, fields: Vec<std.meta.Field>) -> Vec<std.meta.FieldInit> {
+    let out: Vec<std.meta.FieldInit> = []
+    for f in fields {
+        let value = std.meta.local(mut b, "e_${f.name}")
+        out.push(.{ name: f.name.clone(), value })
+    }
+    out
+}
+
+priv fn failure_arm(
+    mut b: std.meta.Builder,
+    s: std.meta.Schema,
+    sig: std.meta.FnSig,
+    error: std.meta.Def,
+    pat: std.meta.Pat,
+    value: std.meta.Expr,
+) -> std.meta.MatchArm {
+    let name = std.meta.str_lit(mut b, sig.name)
+    let path = std.meta.str_lit(mut b, std.meta.def_info(s, error).path)
+    let sent = std.meta.local(mut b, "sent")
+    let ty = std.meta.named_ty(mut b, error)
+    let body = quote {
+        let problem: $ty = $value;
+        save($name, $sent, false, $path, std.json.encode(problem));
+        fail problem
+    }
+    std.meta.arm(mut b, pat, body)
 }
 
 priv fn replay_op(mut b: std.meta.Builder, s: std.meta.Schema, call_ty: std.meta.Ty, sig: std.meta.FnSig) -> std.meta.Expr fails { std.meta.Refused } {
@@ -146,8 +224,16 @@ priv fn replay_op(mut b: std.meta.Builder, s: std.meta.Schema, call_ty: std.meta
         quote { must<$(sig.return_type)>($name, $call.out) }
     }
     let body = if sig.fails.len() == 0 { answer } else {
-        let error = std.meta.named_ty(mut b, sig.fails[0])
-        quote { if $call.ok { $answer } else { fail must<$error>($name, $call.out) } }
+        let last = sig.fails.len() - 1
+        let path = std.meta.str_lit(mut b, std.meta.def_info(s, sig.fails[last]).path)
+        let error = std.meta.named_ty(mut b, sig.fails[last])
+        let failed = quote { check_error($name, $call.error, $path); fail must<$error>($name, $call.out) }
+        for i in 0..last {
+            let path = std.meta.str_lit(mut b, std.meta.def_info(s, sig.fails[i]).path)
+            let error = std.meta.named_ty(mut b, sig.fails[i])
+            failed = quote { if $call.error == $path { fail must<$error>($name, $call.out) } else { $failed } }
+        }
+        quote { if $call.ok { $answer } else { $failed } }
     }
     std.meta.let_expr(mut b, "call", call_ty, quote { recall($name, $args) }, body)
 }

@@ -1,0 +1,44 @@
+namespace examples
+
+priv fn place(item: str) -> str needs { Orders } {
+    try { "order ${Orders.place(item)?}" } catch {
+        SoldOut { item: what, left } => "sold out: $what, $left left",
+        PayError.Declined => "declined",
+        PayError.Limit(max) => "limit $max",
+        PayError.Bank { name, code } => "bank $name $code",
+        Closed {} => "closed",
+    }
+}
+
+priv fn cancel(id: u32) -> str needs { Orders } {
+    try { Orders.cancel(id)?; "cancelled" } catch {
+        Closed {} => "closed",
+        PayError.Limit(max) => "limit $max",
+        PayError.Declined | PayError.Bank { .. } => "other",
+    }
+}
+
+priv fn every_outcome() -> Vec<str> needs { Orders } {
+    [
+        place("pen"), place("pad"), place("cup"), place("bag"), place("hat"), place("ink"),
+        cancel(0), cancel(1), cancel(2),
+    ]
+}
+
+test "orders: every kind of failure is recorded and replayed" {
+    let want: Vec<str> = [
+        "order 7", "sold out: pad, 2 left", "declined", "limit 50", "bank First \"One\" -3", "closed",
+        "cancelled", "closed", "limit 9",
+    ]
+    let none: Vec<replay.Call> = []
+    let calls = provide { replay.Tape.Memory(none), Orders.Sample, Orders.Record } {
+        assert every_outcome() == want
+        replay.Tape.calls()
+    }
+    let errors: Vec<str> = [c.error.clone() for c in calls]
+    assert errors == [
+        "", "examples.SoldOut", "examples.PayError", "examples.PayError", "examples.PayError", "examples.Closed",
+        "", "examples.Closed", "examples.PayError",
+    ]
+    provide { replay.Tape.Memory(calls), Orders.Replay } { assert every_outcome() == want }
+}

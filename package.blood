@@ -1,1 +1,4 @@
-Package { name: "replay" }
+Package {
+    name: "replay"
+    unloaded: ["refusals/*.blood"]
+}

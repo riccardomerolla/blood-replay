@@ -87,3 +87,14 @@ test "login: a wrong argument beside a secret stops the test" {
         })?
     }
 }
+
+test "orders: an unknown recorded error stops the test" {
+    let tape: Vec<replay.Call> = [
+        replay.Call { op: "place", args: "[\"pen\"]", ok: false, error: "examples.Renamed", out: "{}" },
+    ]
+    provide { std.os.Libc, std.test.TrapChild } {
+        assert_stops("replay: place was recorded failing with examples.Renamed, which it can no longer fail with", || {
+            provide { replay.Tape.Memory(tape), examples.Orders.Replay } { let _ = examples.Orders.place("pen") ?? 0 }
+        })?
+    }
+}
