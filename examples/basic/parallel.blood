@@ -1,0 +1,38 @@
+/// Services that are called from several tasks at once.
+namespace examples
+
+@derive(replay.Replay)
+pub service Lookup {
+    fn size(name: str) -> u64
+    fn log(line: str)
+}
+
+pub layer Lookup.Sample: Lookup {
+    fn size(name: str) -> u64 { name.len() }
+    fn log(line: str) { let _ = line }
+}
+
+/// The code under test: logs, looks up four names at the same time, then logs the total.
+pub fn sizes() -> u64 needs { Lookup, std.tasks.Tasks } {
+    Lookup.log("start")
+    let total = scope {
+        let a = fork { Lookup.size("a") }
+        let b = fork { Lookup.size("bb") }
+        let c = fork { Lookup.size("ccc") }
+        let d = fork { Lookup.size("dddd") }
+        std.tasks.Task.join_ok(move a) + std.tasks.Task.join_ok(move b) + std.tasks.Task.join_ok(move c) + std.tasks.Task.join_ok(move d)
+    }
+    Lookup.log("total $total")
+    total
+}
+
+/// A `shareable` service, which `all` and `par_map` can call.
+@derive(replay.Replay)
+pub shareable service Rates { fn rate(code: str) -> u64 }
+
+pub layer Rates.Sample: Rates { fn rate(code: str) -> u64 { code.len() * 10 } }
+
+pub fn two_rates() -> u64 needs { Rates, std.tasks.Tasks } {
+    let (a, b) = all { Rates.rate("eur"), Rates.rate("pound") }
+    a + b
+}

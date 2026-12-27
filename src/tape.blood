@@ -17,6 +17,8 @@ priv const LONG_SECRET: u64 = 8
 priv struct Call {
     service: str,
     op: str,
+    /// Set when a forked task made the call, so its place among the other calls means nothing.
+    @std.Json(omit_empty: true) forked: Option<bool>,
     args: std.json.Value,
     @std.Json(omit_empty: true) error: Option<str>,
     value: std.json.Value,
@@ -33,8 +35,12 @@ priv struct State {
     path: str,
     recording: bool,
     calls: Vec<Call>,
-    /// How many recorded calls have been replayed.
-    at: u64,
+    /// Replaying: which recorded calls have been answered, one for each of `calls`.
+    used: Vec<bool>,
+    /// Replaying: how many calls the test's own task has made.
+    made: u64,
+    /// The task that opened the tape. Every other task is a forked one.
+    home: u64,
     /// The task of each real call that is running now. A task that is here twice is inside a nested call.
     busy: Vec<u64>,
     /// Recording: the calls as they were last written, with secrets hidden. `calls` keeps them as
@@ -65,7 +71,9 @@ pub fn mode() -> Mode needs { std.sys.Env } {
 
 /// The tape of one `provide` block. Tests choose `Tape.File` and may call `show_values`; `begin` and
 /// `end` are for derived layers.
-pub service Tape {
+///
+/// `shareable`, so that a service which parallel tasks may call can be recorded too.
+pub shareable service Tape {
     /// Makes a mismatch print argument values too. For debugging: test logs are often public.
     fn show_values()
     /// The recorded answer, or `.None` to make the real call. `live` says whether the layer has a real
@@ -139,7 +147,11 @@ priv fn open(path: str, mode: Mode) -> std.sync.Shared<std.sync.Mutex<State>> ne
             }
         }
     }
-    std.sync.Shared.new_mutex<State>(State { name: path.clone(), path: full, recording, calls, at: 0, busy: [], written: [], secrets: [], failed: false, show: false })
+    let used: Vec<bool> = [false for _ in calls]
+    std.sync.Shared.new_mutex<State>(State {
+        name: path.clone(), path: full, recording, calls, used, made: 0, home: std.tasks.job_id(),
+        busy: [], written: [], secrets: [], failed: false, show: false,
+    })
 }
 
 /// `v` with every known secret replaced, the longest first. Object keys are left
@@ -244,17 +256,54 @@ priv struct Step { stop: str, answer: Option<internal.Recorded> }
 
 priv fn halt(why: str) -> Step { Step { stop: why.clone(), answer: .None } }
 
-/// The next recorded call, if `ask` is that call.
-priv fn play(mut st: State, ask: internal.Ask) -> Step {
+/// The first unused recorded call that is the same as `ask`. With `forked`, only among the calls
+/// that forked tasks made.
+priv fn find(st: State, ask: internal.Ask, args: std.json.Value, forked: bool) -> Option<u64> {
+    for i in 0..st.calls.len() {
+        let c = st.calls[i]
+        if st.used[i] || (forked && c.forked is .None) { continue }
+        if c.service == ask.service && c.op == ask.op && c.args == args { return .Some(i) }
+    }
+    .None
+}
+
+/// The first unused call that the test's own task made.
+priv fn next_own(st: State) -> Option<u64> {
+    for i in 0..st.calls.len() {
+        if !st.used[i] && st.calls[i].forked is .None { return .Some(i) }
+    }
+    .None
+}
+
+/// The recorded call that answers `ask`, or why there is none.
+///
+/// - From the test's own task (`own`): the next call that task recorded, which must be the same call.
+///   Order is checked here, as it always was.
+/// - From a forked task: any unused call that is the same. Tasks finish in a different order on
+///   every run, so their order means nothing.
+/// - A machine with one core may run forked work in the test's own task. So an own-task call that
+///   is not the next one may still match an unused call that a forked task recorded.
+priv fn play(mut st: State, ask: internal.Ask, own: bool) -> Step {
     let now = "${ask.service}.${ask.op}"
     if st.recording { return halt("${st.name} is being recorded, but ${ask.service}.Replay has no real service to call. Use ${ask.service}.Taped") }
-    st.at += 1
-    let at = st.at
-    let .Some(call) = st.calls.get_cloned(at - 1) else { return halt("call $at to $now is extra, the recording has ended") }
+    let args = hide(ask.args, st.secrets)
+    let next = next_own(st)
+    let found: Option<u64> = if !own { find(st, ask, args, false) } else {
+        let in_order = if next is .Some(i) { find(st, ask, args, false) is .Some(j) && i == j } else { false }
+        if in_order { next } else { find(st, ask, args, true) }
+    }
+    if own { st.made += 1 }
+    if found is .Some(i) {
+        st.used[i] = true
+        let call = st.calls[i].clone()
+        return Step { stop: "", answer: .Some(.{ error: call.error ?? "", value: std.json.encode(call.value) }) }
+    }
+    if !own { return halt("a forked task called $now, but no call left in the recording has those arguments") }
+    let at = st.made
+    let .Some(i) = next else { return halt("call $at to $now is extra, the recording has ended") }
+    let call = st.calls[i]
     if call.service != ask.service || call.op != ask.op { return halt("call $at is to $now, but the recording has ${call.service}.${call.op}") }
-    let problem = difference(call.args, ask, hide(ask.args, st.secrets), st.show)
-    if !problem.is_empty() { return halt("call $at to $now does not match the recording: $problem") }
-    Step { stop: "", answer: .Some(.{ error: call.error ?? "", value: std.json.encode(call.value) }) }
+    halt("call $at to $now does not match the recording: ${difference(call.args, ask, args, st.show)}")
 }
 
 priv fn begin(state: std.sync.Shared<std.sync.Mutex<State>>, ask: internal.Ask, live: bool) -> Option<internal.Recorded> {
@@ -264,7 +313,7 @@ priv fn begin(state: std.sync.Shared<std.sync.Mutex<State>>, ask: internal.Ask, 
         if live && st.recording {
             st.busy.push(job)
             Step { stop: "", answer: .None }
-        } else { play(mut st, ask) }
+        } else { play(mut st, ask, job == st.home) }
     }
     if !step.stop.is_empty() { stop(step.stop) }
     step.answer.clone()
@@ -290,12 +339,22 @@ priv fn hide_all(mut st: State) -> str {
     let leak = ""
     for i in 0..st.calls.len() {
         let c = st.calls[i]
-        let now = Call { service: c.service.clone(), op: c.op.clone(), args: hide(c.args, st.secrets), error: c.error.clone(), value: hide(c.value, st.secrets) }
+        let now = Call { service: c.service.clone(), op: c.op.clone(), forked: c.forked, args: hide(c.args, st.secrets), error: c.error.clone(), value: hide(c.value, st.secrets) }
         if leak.is_empty() && i < st.written.len() && now != st.written[i] { leak = "call ${i + 1} to ${c.service}.${c.op}" }
         hidden.push(now)
     }
     st.written = hidden
     leak
+}
+
+/// Whether a forked call with the same arguments as `call` was already recorded with another
+/// answer. Replay matches forked calls by their arguments, so it could hand each task the other's.
+priv fn has_other_answer(st: State, call: Call) -> bool {
+    for c in st.calls {
+        if c.forked is .None || c.service != call.service || c.op != call.op || c.args != call.args { continue }
+        if c.error != call.error || c.value != call.value { return true }
+    }
+    false
 }
 
 priv fn end(state: std.sync.Shared<std.sync.Mutex<State>>, ask: internal.Ask, error: str, value: str, secrets: Vec<str>) needs { std.sys.Fs } {
@@ -312,10 +371,15 @@ priv fn end(state: std.sync.Shared<std.sync.Mutex<State>>, ask: internal.Ask, er
         if st.busy.contains(job) { return "" }
         let failure: Option<str> = if error.is_empty() { .None } else { .Some(error.clone()) }
         learn(mut st, secrets)
-        st.calls.push(Call { service: ask.service.clone(), op: ask.op.clone(), args: ask.args.clone(), error: failure, value: std.json.Value.parse(value) ?? .Null })
+        let forked: Option<bool> = if job == st.home { .None } else { .Some(true) }
+        let call = Call { service: ask.service.clone(), op: ask.op.clone(), forked, args: ask.args.clone(), error: failure, value: std.json.Value.parse(value) ?? .Null }
+        let twin = forked is .Some(_) && has_other_answer(st, call)
+        st.calls.push(call)
         let leak = hide_all(mut st)
         let problem = write_partial(st)
-        if !problem.is_empty() || leak.is_empty() { return problem }
+        if !problem.is_empty() { return problem }
+        if twin { return "two forked calls to ${ask.service}.${ask.op} had the same arguments and different answers. Replay could not tell which answer goes to which task" }
+        if leak.is_empty() { return "" }
         // The file is clean by now, but it would not replay: that earlier call comes before the tape
         // learns the secret.
         "a secret of ${ask.service}.${ask.op} was already in $leak, where it is not marked. Mark it there too"
@@ -334,11 +398,17 @@ priv fn unfinished(st: State) -> str {
         if !st.calls.is_empty() { return "" }
         return "nothing was recorded to ${st.name}. Is each service's `.Taped` layer in the `provide` list?"
     }
-    if st.at >= st.calls.len() { return "" }
-    let left = st.calls.len() - st.at
+    let left: u64 = 0
+    let first: u64 = 0
+    for i in 0..st.used.len() {
+        if st.used[i] { continue }
+        if left == 0 { first = i }
+        left += 1
+    }
+    if left == 0 { return "" }
     let what = if left == 1 { "1 recorded call was" } else { "$left recorded calls were" }
-    let next = st.calls[st.at]
-    "$what never made, starting with call ${st.at + 1} to ${next.service}.${next.op}"
+    let next = st.calls[first]
+    "$what never made, starting with call ${first + 1} to ${next.service}.${next.op}"
 }
 
 /// Replaying: ends the test if calls are left. Recording: puts the new recording in place.

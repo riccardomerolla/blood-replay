@@ -8,6 +8,7 @@ Early and experimental. The recording format can change before 1.0: see the
 
 | replay | Blood |
 |---|---|
+| 0.5.0 | 0.0.25 |
 | 0.4.0 | 0.0.25 |
 | 0.3.1 | 0.0.25 |
 | 0.3.0 | 0.0.25 |
@@ -20,7 +21,7 @@ work. A weekly job runs the same checks on the newest Blood release, as an early
 ## Install
 
 ```sh
-blood pkg add github:riccardomerolla/blood-replay@v0.4.0 --name replay --caps=Fs --caps=Env
+blood pkg add github:riccardomerolla/blood-replay@v0.5.0 --name replay --caps=Fs --caps=Env
 ```
 
 The two grants let the library read and write recordings (`Fs`) and read `REPLAY` (`Env`). Without
@@ -175,6 +176,25 @@ what to run:
 replay: there is no recording at recordings/latest.json. Run the test once with REPLAY=record to make it
 ```
 
+## Calls from several tasks
+
+Calls that the test's own task makes must come in the recorded order. Calls that forked tasks make,
+through `fork`, `all` and the like, finish in a different order on every run, so replay matches
+each one to a recorded call with the same service, operation and arguments. Nothing needs switching
+on:
+
+```blood
+provide { std.tasks.PoolTasks, replay.Tape.File("recordings/sizes.json", mode), Lookup.Sample, Lookup.Taped } {
+    assert sizes() == 10   // logs, looks up four names at once, logs the total
+}
+```
+
+In the file, such a call has `"forked": true`. A forked call that no recorded call matches ends the
+test, and so does a recorded call that is never made.
+
+If two forked calls have the same arguments but get different answers, the recording run ends:
+replay could not tell which answer belongs to which task. See `examples/basic/parallel.blood`.
+
 ## Secrets
 
 Mark what must stay out of the recording: a parameter, or a `str` field of a struct that an
@@ -225,8 +245,8 @@ a field that isn't a `str`, or a field inside a list, an option, a tuple or an e
 - An operation cannot take `mut` parameters or return a view.
 - You can't derive on a service you don't own, such as `std.sys.Clock`. Wrap it in a small service
   of your own.
-- **Calls made from forked tasks don't replay.** Tasks finish in a different order on each run, so the
-  test ends with a mismatch at a different call each time. It never returns a wrong answer.
+- Calls from forked tasks are matched by their arguments, not by their order. Not tested: `race`,
+  timeouts, cancelled tasks and `par_map`.
 - When a recorded service's real layer calls another recorded service, only the outer call is
   recorded. Replay answers the outer call and never makes the inner one.
 - Tests that replay need the native engine, so property tests that draw from `std.Tape` won't work.

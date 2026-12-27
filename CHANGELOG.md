@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.0
+
+Tested with Blood 0.0.25. Recordings made with 0.3 and 0.4 still load.
+
+- New: calls from forked tasks replay. They are matched by service, operation and arguments, in
+  any order, while the calls of the test's own task stay in the recorded order. Before, such a test
+  ended with a mismatch at a different call on each run.
+- New: a `shareable` service can derive `Replay`. `replay.Tape` is now `shareable`.
+- New: a recorded call from a forked task has `"forked": true` in the file.
+- New: two forked calls with the same arguments and different answers end the recording run.
+- Not tested: `race`, timeouts, cancelled tasks and `par_map`.
+
 ## 0.4.0
 
 Tested with Blood 0.0.25. Recordings made with 0.3 still load.

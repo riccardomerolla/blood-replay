@@ -82,8 +82,9 @@ test "load: each unusable file says what to run" {
 
 priv fn state(recording: bool, calls: u64, at: u64) -> State {
     let made: Vec<Call> = []
-    for i in 0..calls { made.push(Call { service: "demo.S", op: "go$i", args: .Null, error: .None, value: .Null }) }
-    State { name: "tape.json", path: "tape.json", recording, calls: made, at, busy: [], written: [], secrets: [], failed: false, show: false }
+    for i in 0..calls { made.push(Call { service: "demo.S", op: "go$i", forked: .None, args: .Null, error: .None, value: .Null }) }
+    let used: Vec<bool> = [i < at for i in 0..calls]
+    State { name: "tape.json", path: "tape.json", recording, calls: made, used, made: at, home: 0, busy: [], written: [], secrets: [], failed: false, show: false }
 }
 
 test "unfinished: a replay that made every call, and a recording with calls, are fine" {
@@ -133,12 +134,85 @@ test "learn: keeps the longest secret first, so one that contains another is hid
 test "hide_all: a long secret learned after a short one inside it is still hidden whole" {
     let st = state(true, 0, 0)
     learn(mut st, ["hunter2-hunter2"])
-    st.calls.push(Call { service: "demo.S", op: "go", args: .Null, error: .None, value: .Str { value: "token-for-hunter2-hunter2" } })
+    st.calls.push(Call { service: "demo.S", op: "go", forked: .None, args: .Null, error: .None, value: .Str { value: "token-for-hunter2-hunter2" } })
     assert hide_all(mut st) == ""
     assert st.written[0].value == .Str { value: "token-for-<secret>" }
     // The token turns out to be a secret too. The first call is rewritten, and reported.
     learn(mut st, ["token-for-hunter2-hunter2"])
-    st.calls.push(Call { service: "demo.S", op: "next", args: .Null, error: .None, value: .Null })
+    st.calls.push(Call { service: "demo.S", op: "next", forked: .None, args: .Null, error: .None, value: .Null })
     assert hide_all(mut st) == "call 1 to demo.S.go"
     assert st.written[0].value == .Str { value: "<secret>" }
+}
+
+priv fn call(op: str, forked: bool, arg: str, value: u64) -> Call {
+    let args = std.json.Value.parse("{\"x\":\"$arg\"}") ?? .Null
+    Call { service: "demo.S", op: op.clone(), forked: if forked { .Some(true) } else { .None }, args, error: .None, value: std.json.Value.parse("$value") ?? .Null }
+}
+
+/// A replaying tape that holds: own `first`, forked `go(a)` = 1, forked `go(b)` = 2, own `last`.
+priv fn forked_tape() -> State {
+    let calls: Vec<Call> = [call("first", false, "", 0), call("go", true, "a", 1), call("go", true, "b", 2), call("last", false, "", 9)]
+    State { name: "tape.json", path: "tape.json", recording: false, calls, used: [false, false, false, false], made: 0, home: 0, busy: [], written: [], secrets: [], failed: false, show: false }
+}
+
+/// The answer to a call, or the reason the test ends.
+priv fn played(mut st: State, op: str, arg: str, own: bool) -> str {
+    let step = play(mut st, internal.ask("demo.S", op, ["x"], ["\"$arg\""], [], []), own)
+    if !step.stop.is_empty() { return step.stop.clone() }
+    if step.answer is .Some(found) { found.value.clone() } else { "live" }
+}
+
+test "play: forked calls match in any order, between own calls that stay in order" {
+    let st = forked_tape()
+    assert played(mut st, "first", "", true) == "0"
+    assert played(mut st, "go", "b", false) == "2"
+    assert played(mut st, "go", "a", false) == "1"
+    assert played(mut st, "last", "", true) == "9"
+    assert unfinished(st) == ""
+}
+
+test "play: own calls out of order still end the test" {
+    let st = forked_tape()
+    assert played(mut st, "last", "", true) == "call 1 is to demo.S.last, but the recording has demo.S.first"
+}
+
+test "play: a forked call that was never recorded ends the test" {
+    let st = forked_tape()
+    assert played(mut st, "go", "zzz", false) == "a forked task called demo.S.go, but no call left in the recording has those arguments"
+    assert played(mut st, "go", "a", false) == "1"
+    assert played(mut st, "go", "a", false) == "a forked task called demo.S.go, but no call left in the recording has those arguments"
+}
+
+test "play: on one core the forked work runs in the test's own task, and still matches" {
+    let st = forked_tape()
+    assert played(mut st, "first", "", true) == "0"
+    assert played(mut st, "go", "b", true) == "2"
+    assert played(mut st, "go", "a", true) == "1"
+    assert played(mut st, "last", "", true) == "9"
+}
+
+test "play: a recording made on one core replays from forked tasks" {
+    let st = forked_tape()
+    st.calls = [call("first", false, "", 0), call("go", false, "a", 1), call("go", false, "b", 2), call("last", false, "", 9)]
+    assert played(mut st, "first", "", true) == "0"
+    assert played(mut st, "go", "b", false) == "2"
+    assert played(mut st, "go", "a", false) == "1"
+    assert played(mut st, "last", "", true) == "9"
+}
+
+test "play: a forked call left unmade is reported when the block ends" {
+    let st = forked_tape()
+    assert played(mut st, "first", "", true) == "0"
+    assert played(mut st, "go", "b", false) == "2"
+    assert played(mut st, "last", "", true) == "9"
+    assert unfinished(st) == "1 recorded call was never made, starting with call 2 to demo.S.go"
+}
+
+test "has_other_answer: two forked calls with the same arguments and different answers" {
+    let st = forked_tape()
+    assert has_other_answer(st, call("go", true, "a", 5))
+    assert !has_other_answer(st, call("go", true, "a", 1))
+    assert !has_other_answer(st, call("go", true, "c", 5))
+    // Own-task calls are told apart by their order.
+    assert !has_other_answer(st, call("first", true, "", 5))
 }

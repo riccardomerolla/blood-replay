@@ -1,0 +1,32 @@
+namespace examples
+
+test "parallel: calls from forked tasks replay in any order, the others in order" {
+    provide { std.sys.MemFs } {
+        provide { std.tasks.PoolTasks, replay.Tape.File("sizes.json", .Record), Lookup.Sample, Lookup.Taped } { assert sizes() == 10 }
+        let text = std.sys.Fs.read_text("sizes.json")?
+        // Six calls. The four lookups came from forked tasks, the two logs from the test's own.
+        assert text.split("\"op\"").len() == 7
+        assert text.split("\"forked\": true").len() == 5
+        for _ in 0..200 {
+            provide { std.tasks.PoolTasks, replay.Tape.File("sizes.json", .Replay), Lookup.Replay } { assert sizes() == 10 }
+        }
+    }
+}
+
+test "parallel: a shareable service called through `all`" {
+    provide { std.sys.MemFs } {
+        provide { std.tasks.PoolTasks, replay.Tape.File("rates.json", .Record), Rates.Sample, Rates.Taped } { assert two_rates() == 80 }
+        for _ in 0..200 {
+            provide { std.tasks.PoolTasks, replay.Tape.File("rates.json", .Replay), Rates.Replay } { assert two_rates() == 80 }
+        }
+    }
+}
+
+test "parallel: recording again and again gives a recording that replays" {
+    provide { std.sys.MemFs } {
+        for _ in 0..50 {
+            provide { std.tasks.PoolTasks, replay.Tape.File("sizes.json", .Record), Lookup.Sample, Lookup.Taped } { assert sizes() == 10 }
+            provide { std.tasks.PoolTasks, replay.Tape.File("sizes.json", .Replay), Lookup.Replay } { assert sizes() == 10 }
+        }
+    }
+}
