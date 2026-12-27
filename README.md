@@ -12,7 +12,7 @@ Early and experimental. The recording format can change before 1.0: see the
 | 0.1.0 | 0.0.25 |
 
 CI runs that Blood version on Linux and macOS. Blood itself is pre-alpha, so other versions may not
-work.
+work. A weekly job runs the same checks on the newest Blood release, as an early warning.
 
 ## Install
 
@@ -134,7 +134,11 @@ a compile error.
 - You can't derive on a service you don't own, such as `std.sys.Clock`. Wrap it in a small service
   of your own.
 - Tests that replay need the native engine, so property tests that draw from `std.Tape` won't work.
-- Not tested: concurrent calls, streaming and generic services.
+- **Calls made from forked tasks don't replay.** Tasks finish in a different order on each run, so the
+  test ends with a mismatch at a different call each time. It never returns a wrong answer.
+- **Don't record two services when one calls the other.** If `Outer`'s real layer calls `Inner` and both
+  are recorded, the recording can't be replayed: the test ends at call 1. Record only `Outer`.
+- Not tested: streaming and generic services.
 
 ## Work on it
 

@@ -1,0 +1,31 @@
+# An early warning: runs the same checks on the newest Blood release. It does not gate anything,
+# so a red run here means "look before the next release", not "main is broken".
+name: latest blood
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the newest Blood
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh" -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version latest
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood --version && clang --version
+      - run: blood pkg fetch
+      - run: blood check
+      - run: blood lint
+      - run: blood test
+      - run: tests/refusals/check.sh
