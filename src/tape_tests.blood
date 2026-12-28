@@ -76,7 +76,9 @@ test "load: each unusable file says what to run" {
     assert unusable("\n")? == "the recording at tape.json is empty. $how"
     let old = r#"[{"service":"demo.S","op":"go","args":"[]","secret":[],"ok":true,"error":"","out":"12"}]"#
     assert unusable(old)? == "tape.json was made by replay 0.2 or older. $how again"
-    assert unusable(r#"{"format":4,"calls":[]}"#)? == "tape.json is in format 4, this version reads 3. $how again"
+    assert unusable(r#"{"format":4,"calls":[]}"#)? == ""
+    assert unusable(r#"{"format":5,"calls":[]}"#)? == "tape.json is in format 5, this version reads 3 to 4. $how again"
+    assert unusable(r#"{"format":2,"calls":[]}"#)? == "tape.json is in format 2, this version reads 3 to 4. $how again"
     assert unusable(r#"{"calls":7}"#)? == "tape.json is not a recording this version can read. $how again"
 }
 

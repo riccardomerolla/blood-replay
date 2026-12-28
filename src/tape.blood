@@ -1,8 +1,11 @@
 /// Records the calls services receive in a file, and answers them from it later.
 namespace replay
 
-/// The number in a recording's `format` field. Raise it whenever older files can't be read.
-priv const FORMAT: u64 = 3
+/// The number written in a recording's `format` field. Raise it whenever an older version of this
+/// library would read a new file wrongly: 4 added `forked`, which a reader of 3 would drop.
+priv const FORMAT: u64 = 4
+/// The oldest format that still loads.
+priv const OLDEST: u64 = 3
 
 /// What a recording holds in place of a secret.
 priv const HIDDEN: str = "<secret>"
@@ -131,7 +134,7 @@ priv fn load(path: str, full: str) -> Result<Vec<Call>, str> needs { std.sys.Fs 
     let found = std.json.decode<Recording>(text) catch {
         std.json.Bad { .. } => return .Err("$path is not a recording this version can read. $how again"),
     }
-    if found.format != FORMAT { return .Err("$path is in format ${found.format}, this version reads $FORMAT. $how again") }
+    if found.format < OLDEST || found.format > FORMAT { return .Err("$path is in format ${found.format}, this version reads $OLDEST to $FORMAT. $how again") }
     .Ok(found.calls.clone())
 }
 

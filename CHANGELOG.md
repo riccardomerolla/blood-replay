@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.1
+
+Tested with Blood 0.0.25. Recordings in format 3, made with 0.3, 0.4 and 0.5.0, still load.
+
+- Changed: recordings are written in format 4. Versions before 0.5 refuse such a file with a clear
+  message. Before, they would have loaded it, dropped `"forked": true` and ended the test with a
+  mismatch in the order of calls.
+
 ## 0.5.0
 
 Tested with Blood 0.0.25. Recordings made with 0.3 and 0.4 still load.

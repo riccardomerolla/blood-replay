@@ -13,7 +13,7 @@ test "prices: a recording is plain JSON" {
     provide { std.sys.MemFs } {
         provide { replay.Tape.File("prices.json", .Record), Prices.Sample, Prices.Taped } { assert total("pad") == 12 }
         assert std.sys.Fs.read_text("prices.json")? == r#"{
-  "format": 3,
+  "format": 4,
   "calls": [
     {
       "service": "examples.Prices",
