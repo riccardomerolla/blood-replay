@@ -327,7 +327,8 @@ priv fn begin(state: std.sync.Shared<std.sync.Mutex<State>>, ask: internal.Ask, 
 priv fn write_partial(st: State) -> str needs { std.sys.Fs } {
     let text = std.json.format_pretty(std.json.encode(Recording { format: FORMAT, calls: st.written.clone() })) ?? ""
     try {
-        std.sys.Fs.make_dir_all(std.path.parent(st.path) ?? ".")?
+        let parent = std.path.parent(st.path) ?? "."
+        if !parent.is_empty() { std.sys.Fs.make_dir_all(parent)? }
         std.sys.Fs.write_atomic("${st.path}.partial", "$text\n")?
         ""
     } catch { std.sys.IoError { kind, .. } => "cannot write ${st.name}.partial: $kind" }
