@@ -89,6 +89,17 @@ priv fn state(recording: bool, calls: u64, at: u64) -> State {
     State { name: "tape.json", path: "tape.json", recording, calls: made, used, made: at, home: 0, busy: [], written: [], secrets: [], failed: false, show: false }
 }
 
+test "write_partial: a bare filename and a new subdirectory" {
+    provide { std.sys.MemFs } {
+        let st = state(true, 0, 0)
+        assert write_partial(st) == ""
+        assert std.sys.Fs.exists("tape.json.partial")?
+        st.path = "nested/tape.json"
+        assert write_partial(st) == ""
+        assert std.sys.Fs.exists("nested/tape.json.partial")?
+    }
+}
+
 test "unfinished: a replay that made every call, and a recording with calls, are fine" {
     assert unfinished(state(false, 2, 2)) == ""
     assert unfinished(state(false, 0, 0)) == ""
